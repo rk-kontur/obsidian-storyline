@@ -3,7 +3,7 @@ import { SceneManager } from '../services/SceneManager';
 import { renderVolumeStatsSection } from '../components/VolumeStatsSection';
 import { getProjectVolumes } from '../utils/volumes';
 import { openStructureDialog } from '../services/ForkCommands';
-import { getVolumeScope, renderVolumeScopeSelect, scopeActs, volumeScopePredicate } from '../utils/volumeScope'; // fork: shared volume scope
+import { getScopedVolume, getVolumeScope, renderVolumeScopeSelect, scopeActs, volumeScopePredicate } from '../utils/volumeScope'; // fork: shared volume scope
 import { adjustOffPageWarnings, computeOffPageCoverage, offPageCardValue, renderOffPageCoverage, type OffPageLineCoverage } from '../components/OffPageStatsSection';
 import { getOffPageLines } from '../utils/pageZones';
 import { getStatsScope, scopedDeadline, scopedWordGoal, statsHeading, validateForScope, withLinkPartners } from '../utils/volumeStatsScope';
@@ -1218,6 +1218,13 @@ export class StatsView extends ItemView {
         this.renderActBalance(parent, stats);
     }
 
+    /** fork: with a volume selected, only chapters that have a scene in it (Arc Points included). */
+    private kmChapterInScope(scopedScenes: Scene[]): (chapter: number) => boolean {
+        if (!getScopedVolume(this.app, this.sceneManager.activeProject?.filePath)) return () => true;
+        const chapters = new Set(scopedScenes.map(scene => Number(scene.chapter)));
+        return chapter => chapters.has(chapter);
+    }
+
     private renderChapterWordGoals(parent: HTMLElement, allScenes: Scene[]): void {
         const section = parent.createDiv('stats-subsection sl-stats-chapter-goals-section');
 
@@ -1237,6 +1244,7 @@ export class StatsView extends ItemView {
             ...Object.keys(goals).map(Number),
         ]))
             .filter(chapter => Number.isSafeInteger(chapter) && chapter >= 1)
+            .filter(this.kmChapterInScope(allScenes)) // fork: volume scope
             .sort((a, b) => a - b);
 
         const heading = section.createDiv('sl-stats-chapter-goals__heading');

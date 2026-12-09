@@ -2,6 +2,36 @@
 
 Changes of this fork compared to the original StoryLine plugin by Jan Sandström. Each `## <version>` section is used as the initial text of the matching GitHub release; texts edited on GitHub (e.g. with screenshots) are never overwritten. Every release also carries `storyline-km-source.zip` (all source files that are new or changed compared to the original, without `main.js`) and `storyline-km.patch` (the full diff against the original).
 
+## 1.11.19-km.39
+
+**Rebased on StoryLine 1.11.19 by Jan Sandström**
+
+The fork now sits on upstream 1.11.19 and keeps all its changes (Volumes, Arc Points, off page plotlines, plotline colours, fixes). The full overview of the fork changes is in the 1.11.9-km.38 release; nothing of it was dropped.
+
+- **From upstream 1.11.10 to 1.11.19:** chapter word goals in Statistics, setup/payoff labels, entity relationships across Characters and Codex categories (with **Referenced by** add/remove), scene details in the right sidebar by default, inline comments (Comments tab), Scene Draft preview, Codex export (Markdown ZIP), manual paragraph indentation (`{s:i}`, `{s:n}`, `{s:t}`), Scribe comments and footnotes, timeline date checks per strand, books inside an existing series, plus fixes (Plot Grid edits, IME search, find in manuscript, deleted folders reappearing, word-count exclusions, series locations).
+- **Referenced by with volumes:** upstream moved the **Referenced by** panel of Characters, Locations and Codex into one shared component. The fork's volume scope now sits there: with a volume selected, scene references from other volumes are hidden and the panel says "N more in other volumes" (or "No references in <volume> (N in other volumes)"). The new add/remove relationship buttons work as in upstream.
+- **Export:** the new **Codex** content (upstream) has no **Volume** choice and ignores the volume range; Manuscript and Outline exports keep **Volume** and **Include arc points**.
+- **Statistics → Chapter word goals (new in upstream) with volumes:** with a volume selected, the strip lists only the chapters that have a scene in that volume, so chapters of other volumes no longer show up as "0 words" and the goal count refers to the volume.
+- **Scene inspector in the sidebar:** the fork's Arc point row (with **realized by**) and the plotline colours in the Inspector also appear in upstream's new sidebar inspector.
+
+**How and where to use:**
+
+1. Update through BRAT. Nothing else changes for you.
+2. **Referenced by** with a volume: open **Characters**, **Locations** or **Codex**, pick a volume in the toolbar and open an entry. The panel lists only the scenes of that volume and notes how many are in other volumes.
+3. Chapter word goals: **Statistics** → pick a volume in the toolbar → the **Chapter word goals** strip shows only that volume's chapters.
+4. Codex export: **Export** dialog → **Content: Codex** → pick the categories → **Export**. The **Volume** choice disappears for this content and comes back for Manuscript and Outline.
+
+**Files:**
+
+- `components/EntityReferencesPanel.ts` (volume scope for upstream's shared Referenced by panel)
+- `components/VolumeScopeNotes.ts` (`renderScopedReferencesEmpty()` removed, no longer needed)
+- `components/ExportModal.ts` (Codex export combined with volume range, volume file name, Include arc points)
+- `components/InlineSuggest.ts` (`getColor` of the fork next to upstream's `getDisplayLabel`)
+- `views/CharacterView.ts`, `views/LocationView.ts`, `views/CodexView.ts` (upstream's panel, unused fork imports removed)
+- `views/StatsView.ts` (`kmChapterInScope()` for the chapter word goals)
+- `views/ManuscriptView.ts`, `views/PlotgridView.ts`, `main.ts` (merge: imports and methods of both sides)
+- `manifest.json`
+
 ## 1.11.9-km.38
 
 **Rebased on StoryLine 1.11.9 by Jan Sandström**
