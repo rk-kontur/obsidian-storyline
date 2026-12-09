@@ -42,20 +42,6 @@ export function renderScopeHiddenNote(parent: HTMLElement, plugin: SceneCardsPlu
 }
 
 /**
- * "Referenced by" of a character or location when every reference is a scene
- * in another volume: show the heading and the note instead of hiding the
- * section (which would look like "never referenced"). Returns true if rendered.
- */
-export function renderScopedReferencesEmpty(container: HTMLElement, plugin: SceneCardsPlugin, sectionCls: string, hidden: number): boolean {
-    const text = scopeHiddenText(plugin, 0, hidden, 'references');
-    if (!text) return false;
-    const section = container.createDiv(sectionCls);
-    section.createEl('h3', { text: 'Referenced by' });
-    section.createEl('p', { cls: 'sl-km-scope-hidden-note', text });
-    return true;
-}
-
-/**
  * Scene-only characters ("no profile yet") limited to the scenes of the
  * selected volume. Returns `names` unchanged without a volume selection.
  */

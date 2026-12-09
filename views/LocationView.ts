@@ -10,10 +10,11 @@ import {
     LocationFieldCategory, LocationFieldDef,
 } from '../models/Location';
 import { SceneManager } from '../services/SceneManager';
+import { renderEntityReferencesPanel } from '../components/EntityReferencesPanel';
 import { LocationManager } from '../services/LocationManager';
 import { renderViewSwitcher } from '../components/ViewSwitcher';
-import { renderVolumeScopeSelect, scopeSceneRefs, scopeScenes, volumeScopeChanged } from '../utils/volumeScope'; // fork: shared volume scope
-import { renderScopeHiddenNote, renderScopedReferencesEmpty } from '../components/VolumeScopeNotes'; // fork: volume scope notes
+import { renderVolumeScopeSelect, scopeScenes, volumeScopeChanged } from '../utils/volumeScope'; // fork: shared volume scope
+import { renderScopeHiddenNote } from '../components/VolumeScopeNotes'; // fork: volume scope notes
 import { pickImage as pickImageModal, resolveImagePath } from '../components/ImagePicker';
 import { AddFieldModal } from '../components/AddFieldModal';
 import {
@@ -1123,7 +1124,7 @@ export class LocationView extends ItemView {
         }
 
         // Cross-entity references
-        this.renderReferencesPanel(sidePanel, item.name);
+        this.renderReferencesPanel(sidePanel, item.name, item.filePath);
     }
 
     private renderCategory(
@@ -1918,7 +1919,7 @@ export class LocationView extends ItemView {
                     type: 'text',
                     attr: { placeholder: 'Value' },
                 });
-                valIn.value = val;
+                valIn.value = String(val);
 
                 const removeBtn = row.createEl('button', { cls: 'location-custom-remove', attr: { title: 'Remove' } });
                 obsidian.setIcon(removeBtn, 'x');
@@ -2149,38 +2150,21 @@ export class LocationView extends ItemView {
         }
     }
 
-    private renderReferencesPanel(container: HTMLElement, entityName: string): void {
-        const index = this.plugin.linkScanner.buildEntityIndex();
-        const kmAllRefs = index.get(entityName.toLowerCase()) ?? []; // fork: volume scope
-        const refs = scopeSceneRefs(this.plugin, kmAllRefs); // fork: volume scope
-        if (refs.length === 0) { renderScopedReferencesEmpty(container, this.plugin, 'location-references-panel', kmAllRefs.length); return; } // fork: volume scope
-
-        const section = container.createDiv('location-references-panel');
-        section.createEl('h3', { text: 'Referenced by' });
-        renderScopeHiddenNote(section, this.plugin, refs.length, kmAllRefs.length - refs.length, 'references'); // fork: volume scope
-
-        const groups: Record<string, typeof refs> = {};
-        for (const ref of refs) {
-            const label = ref.type === 'codex' && ref.codexCategory
-                ? ref.codexCategory
-                : ref.type;
-            if (!groups[label]) groups[label] = [];
-            groups[label].push(ref);
-        }
-
-        for (const [groupLabel, groupRefs] of Object.entries(groups)) {
-            const groupEl = section.createDiv('reference-group');
-            groupEl.createEl('h4', { text: groupLabel.charAt(0).toUpperCase() + groupLabel.slice(1) });
-            const list = groupEl.createEl('ul', { cls: 'reference-list' });
-            for (const ref of groupRefs) {
-                const li = list.createEl('li');
-                const link = li.createEl('a', { text: ref.name, cls: 'reference-link' });
-                link.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    this.app.workspace.openLinkText(ref.filePath, '', false);
-                });
-            }
-        }
+    private renderReferencesPanel(container: HTMLElement, entityName: string, entityPath: string): void {
+        renderEntityReferencesPanel({
+            container,
+            plugin: this.plugin,
+            entityName,
+            entityPath,
+            panelClass: 'location-references-panel',
+            onOpenReference: reference => {
+                if (reference.type === 'scene') this.app.workspace.openLinkText(reference.filePath, '', false);
+                else void this.plugin.showEntityDetails(reference.filePath);
+            },
+            onRefresh: () => {
+                if (this.rootContainer) this.renderView(this.rootContainer);
+            },
+        });
     }
 
     private renderStat(parent: HTMLElement, value: string, label: string): void {

@@ -4,6 +4,7 @@ import { App, TFile, parseYaml, stringifyYaml } from 'obsidian';
 import { Scene, SceneStatus, TIMELINE_MODES, TimelineMode } from '../models/Scene';
 import { coerceString } from '../utils/narrow';
 import { tokenizeWords, DEFAULT_STORYLINE_LOCALE, resolveLocale, type StoryLineLocale } from '../utils/locale';
+import { stripManualIndentMarkers } from '../utils/manualIndent';
 
 /**
  * Issue #73 — frontmatter scene fields that point at other entities (scenes,
@@ -44,17 +45,21 @@ export function setSceneTitleToStemMap(map: Map<string, string>): void {
     _sceneTitleToStem = map;
 }
 
-/**
- * Issue #78 — module-level toggles controlling what countWords skips:
- *  - %%…%% Obsidian comment blocks (default on)
- *  - markdown task lines like `- [ ]` / `- [x]` (default off)
- * Set from main.ts when settings load/save.
- */
-let _excludeCommentsFromWordcount = true;
-let _excludeChecklistFromWordcount = false;
-export function setWordcountExclusions(opts: { comments?: boolean; checklists?: boolean }): void {
-    if (typeof opts.comments === 'boolean') _excludeCommentsFromWordcount = opts.comments;
-    if (typeof opts.checklists === 'boolean') _excludeChecklistFromWordcount = opts.checklists;
+const _excludeCommentsFromWordcount = true;
+const _excludeChecklistFromWordcount = true;
+const _excludeCalloutsFromWordcount = true;
+
+function stripCallouts(text: string): string {
+    let inCallout = false;
+    return text.split(/\r?\n/).map(line => {
+        if (/^\s{0,3}>\s*\[![^\]]+\][+-]?(?:\s|$)/i.test(line)) {
+            inCallout = true;
+            return '';
+        }
+        if (inCallout && /^\s{0,3}>/.test(line)) return '';
+        inCallout = false;
+        return line;
+    }).join('\n');
 }
 
 /**
@@ -163,6 +168,7 @@ export class MetadataParser {
             tags: frontmatter.tags || [],
             setup_scenes: this.parseStringArray(frontmatter.setup_scenes),
             payoff_scenes: this.parseStringArray(frontmatter.payoff_scenes),
+            setup_payoff_labels: this.parseSetupPayoffLabels(frontmatter.setup_payoff_labels),
             ignored_detections: this.parseStringArray(frontmatter.ignored_detections),
             inactive: this.parseBooleanFlag(frontmatter.inactive),
             created: frontmatter.created,
@@ -213,6 +219,17 @@ export class MetadataParser {
         }
         // objects, arrays, symbols, etc. → undefined (never leak to Obsidian APIs)
         return undefined;
+    }
+
+    private static parseSetupPayoffLabels(value: unknown): Record<string, string> | undefined {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+        const labels: Record<string, string> = {};
+        for (const [rawPayoffId, rawLabel] of Object.entries(value)) {
+            const payoffId = rawPayoffId.trim();
+            const label = typeof rawLabel === 'string' ? rawLabel.trim() : '';
+            if (payoffId && label) labels[payoffId] = label;
+        }
+        return Object.keys(labels).length > 0 ? labels : undefined;
     }
 
     /**
@@ -284,6 +301,12 @@ export class MetadataParser {
                 } else {
                     delete frontmatter[key];
                 }
+                continue;
+            }
+            if (key === 'setup_payoff_labels') {
+                const labels = this.parseSetupPayoffLabels(value);
+                if (labels) frontmatter[key] = labels;
+                else delete frontmatter[key];
                 continue;
             }
             if (key === 'universalFields') {
@@ -442,6 +465,8 @@ export class MetadataParser {
         if (scene.tags?.length) fm.tags = scene.tags;
         if (scene.setup_scenes?.length) fm.setup_scenes = wrapArray(scene.setup_scenes);
         if (scene.payoff_scenes?.length) fm.payoff_scenes = wrapArray(scene.payoff_scenes);
+        const setupPayoffLabels = this.parseSetupPayoffLabels(scene.setup_payoff_labels);
+        if (setupPayoffLabels) fm.setup_payoff_labels = setupPayoffLabels;
         if (scene.notes) fm.notes = scene.notes;
         if (scene.notesFile) fm.notesFile = scene.notesFile;
         if (scene.synopsis) fm.synopsis = scene.synopsis;
@@ -659,6 +684,8 @@ export class MetadataParser {
         if (_excludeChecklistFromWordcount) {
             working = working.replace(/^[ \t]*[-*+]\s*\[[ xX]\]\s.*$/gm, '');
         }
+        if (_excludeCalloutsFromWordcount) working = stripCallouts(working);
+        working = stripManualIndentMarkers(working);
         // Remove markdown headers, links, etc
         const cleaned = working
             .replace(/^#+\s+.*/gm, '')
@@ -684,6 +711,8 @@ export class MetadataParser {
         if (_excludeChecklistFromWordcount) {
             working = working.replace(/^[ \t]*[-*+]\s*\[[ xX]\]\s.*$/gm, '');
         }
+        if (_excludeCalloutsFromWordcount) working = stripCallouts(working);
+        working = stripManualIndentMarkers(working);
         const cleaned = working
             .replace(/^#+\s+.*/gm, '')
             .replace(/\[\[.*?\]\]/g, '')
@@ -691,6 +720,23 @@ export class MetadataParser {
             .replace(/\s+/g, ' ')
             .trim();
         return cleaned.length;
+    }
+
+    /** Persist derived counts after Obsidian has completed its editor save. */
+    static async syncDerivedFrontmatter(app: App, file: TFile): Promise<void> {
+        await app.vault.process(file, (content) => {
+            const frontmatter = this.extractFrontmatter(content);
+            if (!frontmatter || frontmatter.type !== 'scene') return content;
+
+            const body = this.extractBody(content);
+            const wordcount = this.countWords(body);
+            const charcount = this.countChars(body);
+            if (frontmatter.wordcount === wordcount && frontmatter.charcount === charcount) return content;
+
+            frontmatter.wordcount = wordcount;
+            frontmatter.charcount = charcount;
+            return `---\n${stringifyYaml(frontmatter)}---\n${body}`;
+        });
     }
 
     /**

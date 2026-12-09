@@ -135,6 +135,8 @@ export interface Scene {
     setup_scenes?: string[];
     /** Scenes that pay off from this scene (file paths or titles) */
     payoff_scenes?: string[];
+    /** Optional labels keyed by project-relative payoff scene path */
+    setup_payoff_labels?: Record<string, string>;
     /** Created date */
     created?: string;
     /** Modified date */
@@ -182,6 +184,17 @@ export interface Scene {
     arcAnchor?: boolean;
     /** Marks this scene as parked/out of manuscript flow without archiving it */
     inactive?: boolean;
+}
+
+/** Return the derived comparison group for timeline ordering checks. */
+export function getTimelineGroupKey(
+    scene: Pick<Scene, 'timeline_mode' | 'timeline_strand'>,
+): string | undefined {
+    if (scene.timeline_mode === 'parallel' || scene.timeline_mode === 'frame') {
+        const strand = scene.timeline_strand?.trim();
+        return strand ? `strand:${strand}` : undefined;
+    }
+    return 'main';
 }
 
 /**

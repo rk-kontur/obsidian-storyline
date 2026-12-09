@@ -16,7 +16,7 @@ type FocusModeCallback = (active: boolean) => void;
 export function cloneSceneFilter(filter?: SceneFilter): SceneFilter {
     if (!filter) return {};
     try {
-        const cloned: unknown = JSON.parse(JSON.stringify(filter));
+        const cloned = JSON.parse(JSON.stringify(filter)) as SceneFilter;
         return cloned && typeof cloned === 'object' && !Array.isArray(cloned)
             ? cloned
             : {};
@@ -92,8 +92,17 @@ export class FiltersComponent {
             isComposing = false;
             applySearch();
         });
-        searchInput.addEventListener('input', (event) => {
-            if (isComposing || (event as InputEvent).isComposing) return;
+        searchInput.addEventListener('input', (event: UIEvent) => {
+            if (event.instanceOf(InputEvent) && event.isComposing) {
+                isComposing = true;
+                return;
+            }
+            isComposing = false;
+            applySearch();
+        });
+        searchInput.addEventListener('blur', () => {
+            if (!isComposing) return;
+            isComposing = false;
             applySearch();
         });
 
@@ -533,7 +542,7 @@ export class FiltersComponent {
 
     private emitChange(): void {
         const toggleBtn = this.container.querySelector('.story-line-filter-toggle');
-        if (toggleBtn) this.updateFilterToggle(toggleBtn);
+        if (toggleBtn?.instanceOf(HTMLElement)) this.updateFilterToggle(toggleBtn);
         this.onChange(this.currentFilter, this.currentSort);
     }
 

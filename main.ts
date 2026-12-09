@@ -1,14 +1,14 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion, no-useless-escape -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
-import { addIcon, App, ButtonComponent, DropdownComponent, FuzzySuggestModal, ItemView, Modal, Notice, Platform, Plugin, Setting, TFile, TextComponent, ToggleComponent, WorkspaceLeaf, normalizePath, parseYaml, setIcon } from 'obsidian';
 import { registerForkCommands } from './services/ForkCommands';
 import { consumeVolumeScopeScrollReset, syncVolumeScopeSelects } from './utils/volumeScope'; // fork: shared volume scope
+import { addIcon, App, ButtonComponent, DropdownComponent, FuzzySuggestModal, ItemView, MarkdownView, Modal, Notice, Platform, Plugin, Setting, TFile, TextComponent, ToggleComponent, WorkspaceLeaf, normalizePath, parseYaml, setIcon } from 'obsidian';
 import { SceneCardsSettings, SceneCardsSettingTab, DEFAULT_SETTINGS, migrateSectionStateKeys } from './settings';
 import { asRecord, isRecord } from './utils/narrow';
 import type { FilterPreset } from './models/Scene';
 import { SceneManager } from './services/SceneManager';
 import { ArcManager } from './services/ArcManager';
 import { BUILTIN_STATUS_DEFAULT_COLORS, registerBuiltinStatusColors, registerCustomStatuses } from './models/Scene';
-import { MetadataParser, setWriteSceneFieldsAsWikilinks, setWordcountExclusions, setWordcountLocale } from './services/MetadataParser';
+import { MetadataParser, setWriteSceneFieldsAsWikilinks, setWordcountLocale } from './services/MetadataParser';
 import { normalizeStoryLineLocale, tokenizeWords } from './utils/locale';
 import { setActiveTemplatesProvider, setTopLevelMirrorEnabled, mirrorUniversalFieldsToTopLevel, hydrateUniversalFieldsFromTopLevel, isReservedTopLevelKey, type FieldTemplateChange } from './services/FieldTemplateService';
 import {
@@ -55,6 +55,9 @@ import { makeCustomCodexCategory } from './models/Codex';
 import { QuickAddModal } from './components/QuickAddModal';
 import { SceneFilenameSyncModal } from './components/SceneFilenameSyncModal';
 import { ExportModal } from './components/ExportModal';
+import { CodexExportModal } from './components/CodexExportModal';
+import { CommentComposerModal, createHtmlCommentMarkup, createMarkdownCommentMarkup, findCommentSourceOffset } from './components/CommentsPanel';
+import { createCommentEditorExtension } from './services/CommentEditorExtension';
 import { WritingTracker } from './services/WritingTracker';
 import { SnapshotManager } from './services/SnapshotManager';
 import { ViewSnapshotService } from './services/ViewSnapshotService';
@@ -68,6 +71,15 @@ import { setupMobileKeyboardHandling } from './components/MobileAdapter';
 import { EditorView } from '@codemirror/view';
 import { getQuotePair } from './utils/locale';
 import { createFocusTextExtension } from './services/FocusTextExtension';
+import { createManualIndentExtension, insertInlineSpacer, refreshManualIndentViews, renderManualIndentPreview, setParagraphIndent } from './services/ManualIndentExtension';
+import { normalizeIndentWidth } from './utils/manualIndent';
+
+function getEventTargetElement(event: Event): Element | null {
+    const target = event.target as Node | null;
+    if (!target) return null;
+    const element = target as Element;
+    return typeof element.closest === 'function' ? element : target.parentElement;
+}
 
 /**
  * StoryLine Plugin for Obsidian
@@ -130,6 +142,29 @@ export default class SceneCardsPlugin extends Plugin {
         registerBuiltinStatusColors(this.settings.statusColors || {});
         this.applyImageSizingVariables();
         this.applyStatusColorVariables();
+        this.applyManualIndentVariables();
+        this.registerEditorExtension(createCommentEditorExtension((editorView, commentId) => {
+            let filePath = editorView.dom.closest<HTMLElement>('[data-scene-path]')?.dataset.scenePath || '';
+            if (!filePath) {
+                for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+                    const markdownView = leaf.view;
+                    if (markdownView instanceof MarkdownView
+                        && markdownView.file
+                        && markdownView.containerEl.contains(editorView.dom)) {
+                        filePath = markdownView.file.path;
+                        break;
+                    }
+                }
+            }
+            const activeFile = this.app.workspace.getActiveFile();
+            if (!filePath && activeFile?.extension === 'md') filePath = activeFile.path;
+            if (filePath) void this.focusCommentInSidebar(filePath, commentId);
+        }));
+        this.registerEditorExtension(createManualIndentExtension(() => ({
+            paragraph: this.getManualIndentWidths().paragraph,
+            inline: this.getManualIndentWidths().inline,
+        })));
+        this.registerMarkdownPostProcessor(element => renderManualIndentPreview(element, this.getManualIndentWidths()));
 
         // Convert only newly typed ASCII double quotes in Obsidian's editor.
         // Paste and existing text use their original characters.
@@ -562,6 +597,37 @@ export default class SceneCardsPlugin extends Plugin {
         });
 
         this.addCommand({
+            id: 'export-codex',
+            name: 'Export Codex',
+            callback: () => new CodexExportModal(this).open(),
+        });
+
+        this.addCommand({
+            id: 'indent-first-line',
+            name: 'Indent first line',
+            editorCallback: (_editor, markdownView) => {
+                const cm = (markdownView as unknown as { editor?: { cm?: EditorView } }).editor?.cm;
+                if (cm) setParagraphIndent(cm, 'indent');
+            },
+        });
+        this.addCommand({
+            id: 'no-first-line-indent',
+            name: 'No first-line indent',
+            editorCallback: (_editor, markdownView) => {
+                const cm = (markdownView as unknown as { editor?: { cm?: EditorView } }).editor?.cm;
+                if (cm) setParagraphIndent(cm, 'no-indent');
+            },
+        });
+        this.addCommand({
+            id: 'insert-inline-spacer',
+            name: 'Insert inline spacer',
+            editorCallback: (_editor, markdownView) => {
+                const cm = (markdownView as unknown as { editor?: { cm?: EditorView } }).editor?.cm;
+                if (cm) insertInlineSpacer(cm);
+            },
+        });
+
+        this.addCommand({
             id: 'open-help',
             name: 'Open help',
             callback: () => this.openHelp(),
@@ -800,6 +866,13 @@ export default class SceneCardsPlugin extends Plugin {
             })
         );
 
+        this.registerEvent(this.app.workspace.on('editor-save', (_editor, markdownView) => {
+            const file = markdownView.file;
+            if (file && this.isRelevantStoryLineFile(file.path)) {
+                void MetadataParser.syncDerivedFrontmatter(this.app, file);
+            }
+        }));
+
         this.registerEvent(
             this.app.vault.on('delete', (file) => {
                 if (file instanceof TFile && this.isRelevantStoryLineFile(file.path)) {
@@ -861,6 +934,114 @@ export default class SceneCardsPlugin extends Plugin {
             })
         );
 
+        this.registerEvent(
+            this.app.workspace.on('editor-menu', (menu, editor, info) => {
+                const file = info.file;
+                if (!file || !this.sceneManager.getScene(file.path)) return;
+
+                const selectedText = editor.getSelection();
+                const selectionStart = editor.getCursor('from');
+                const selectionEnd = editor.getCursor('to');
+                const cursor = editor.getCursor();
+                const openCommentComposer = (initialFormat: 'html' | 'markdown' = 'html'): void => {
+                    new CommentComposerModal(this.app, (value) => {
+                        if (value.format === 'html') {
+                            editor.replaceRange(
+                                createHtmlCommentMarkup(value.comment, value.author, selectedText),
+                                selectionStart,
+                                selectedText ? selectionEnd : cursor,
+                            );
+                            return;
+                        }
+
+                        const markup = createMarkdownCommentMarkup(value.comment, value.author, selectedText);
+                        editor.replaceRange(markup.reference, selectionStart, selectedText ? selectionEnd : cursor);
+                        const documentText = editor.getValue();
+                        const lastLine = editor.lastLine();
+                        const documentEnd = { line: lastLine, ch: editor.getLine(lastLine).length };
+                        const definitionSeparator = documentText.endsWith('\n\n')
+                            ? ''
+                            : documentText.endsWith('\n') ? '\n' : '\n\n';
+                        editor.replaceRange(`${definitionSeparator}${markup.definition}`, documentEnd);
+                    }, initialFormat).open();
+                };
+                const openFootnoteComposer = (inline: boolean): void => {
+                    const modal = new Modal(this.app);
+                    modal.titleEl.setText(inline ? 'Insert inline footnote' : 'Insert footnote');
+                    const field = modal.contentEl.createDiv('sl-comment-edit-field');
+                    field.createEl('label', { text: 'Footnote text' });
+                    const input = field.createEl('textarea', { attr: { rows: '4' } });
+                    input.setAttr('placeholder', 'Write a footnote');
+                    const actions = modal.contentEl.createDiv('sl-comment-composer-actions');
+                    const cancel = actions.createEl('button', { text: 'Cancel' });
+                    cancel.addEventListener('click', () => modal.close());
+                    const insert = actions.createEl('button', { cls: 'mod-cta', text: 'Insert' });
+                    insert.addEventListener('click', () => {
+                        const footnoteText = input.value.trim();
+                        if (!footnoteText) {
+                            input.focus();
+                            return;
+                        }
+
+                        const insertAt = selectedText ? selectionEnd : cursor;
+                        if (inline) {
+                            const escapedText = footnoteText
+                                .replace(/\r\n|\r|\n/g, ' ')
+                                .replace(/\\/g, '\\\\')
+                                .replace(/\]/g, '\\]');
+                            editor.replaceRange(`^[${escapedText}]`, insertAt);
+                            modal.close();
+                            return;
+                        }
+
+                        const timestamp = Date.now().toString(36);
+                        let label = `fn-${timestamp}`;
+                        let suffix = 1;
+                        let documentText = editor.getValue();
+                        while (documentText.includes(`[^${label}]`)) {
+                            label = `fn-${timestamp}-${suffix++}`;
+                        }
+                        editor.replaceRange(`[^${label}]`, insertAt);
+                        documentText = editor.getValue();
+                        const lastLine = editor.lastLine();
+                        const documentEnd = { line: lastLine, ch: editor.getLine(lastLine).length };
+                        const separator = documentText.endsWith('\n\n')
+                            ? ''
+                            : documentText.endsWith('\n') ? '\n' : '\n\n';
+                        const definition = footnoteText.replace(/\r\n|\r|\n/g, '\n    ');
+                        editor.replaceRange(`${separator}[^${label}]: ${definition}`, documentEnd);
+                        modal.close();
+                    });
+                    modal.open();
+                    input.focus();
+                };
+                menu.addItem((item) => {
+                    item.setTitle('Insert comment')
+                        .setIcon('message-square')
+                        .setSection('insert')
+                        .onClick(() => openCommentComposer());
+                });
+                menu.addItem((item) => {
+                    item.setTitle('Insert Markdown comment')
+                        .setIcon('message-square')
+                        .setSection('insert')
+                        .onClick(() => openCommentComposer('markdown'));
+                });
+                menu.addItem((item) => {
+                    item.setTitle('Insert footnote')
+                        .setIcon('list-ordered')
+                        .setSection('insert')
+                        .onClick(() => openFootnoteComposer(false));
+                });
+                menu.addItem((item) => {
+                    item.setTitle('Insert inline footnote')
+                        .setIcon('superscript')
+                        .setSection('insert')
+                        .onClick(() => openFootnoteComposer(true));
+                });
+            })
+        );
+
         // Opt-in: plain left-click on a StoryLine entity in the file explorer
         // opens its StoryLine view. Modified clicks keep Obsidian's behaviour.
         this.registerDomEvent(activeDocument, 'click', (evt: MouseEvent) => {
@@ -876,6 +1057,35 @@ export default class SceneCardsPlugin extends Plugin {
             evt.preventDefault();
             evt.stopPropagation();
             void this.showEntityDetails(file.path);
+        }, true);
+
+        this.registerDomEvent(activeDocument, 'click', (event: MouseEvent) => {
+            const target = getEventTargetElement(event);
+            const marker = target?.closest('.sl-comment-highlight[data-comment-id], .sl-comment-marker[data-comment-id]') as HTMLElement | null;
+            if (!marker || marker.closest('.sl-comment-item, .cm-editor')) return;
+
+            let file: TFile | null = null;
+            const scenePath = marker.closest<HTMLElement>('[data-scene-path]')?.dataset.scenePath;
+            if (scenePath) {
+                const sceneFile = this.app.vault.getAbstractFileByPath(scenePath);
+                if (sceneFile instanceof TFile) file = sceneFile;
+            }
+            if (!file) {
+                for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+                    const view = leaf.view;
+                    if (view instanceof MarkdownView && view.file && view.containerEl.contains(marker)) {
+                        file = view.file;
+                        break;
+                    }
+                }
+            }
+            const activeFile = this.app.workspace.getActiveFile();
+            if (!file && activeFile?.extension === 'md') file = activeFile;
+
+            const commentId = marker.dataset.commentId;
+            if (file && commentId) {
+                void this.focusCommentInSidebar(file.path, commentId);
+            }
         }, true);
 
         // Issue #195 — add "Find & replace in manuscript" to the editor
@@ -1268,16 +1478,37 @@ export default class SceneCardsPlugin extends Plugin {
     }
 
     async loadSettings(): Promise<void> {
-        this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+        const storedSettings = await this.loadData();
+        let wordcountPreferencesRemoved = false;
+        if (isRecord(storedSettings)) {
+            for (const key of ['excludeCommentsFromWordcount', 'excludeChecklistFromWordcount', 'excludeCalloutsFromWordcount']) {
+                if (key in storedSettings) {
+                    delete storedSettings[key];
+                    wordcountPreferencesRemoved = true;
+                }
+            }
+        }
+        this.settings = Object.assign({}, DEFAULT_SETTINGS, storedSettings);
+        let indentSettingsMigrated = false;
+        if (isRecord(storedSettings)) {
+            if (typeof storedSettings.tabIndent !== 'string' && typeof storedSettings.manualFirstLineIndentWidth === 'string') {
+                this.settings.tabIndent = storedSettings.manualFirstLineIndentWidth;
+                indentSettingsMigrated = true;
+            }
+            if (typeof storedSettings.inlineWidthMatchesTabIndent !== 'boolean') {
+                this.settings.inlineWidthMatchesTabIndent = true;
+                indentSettingsMigrated = true;
+            }
+            if ('manualFirstLineIndentWidth' in storedSettings) {
+                delete this.settings.manualFirstLineIndentWidth;
+                indentSettingsMigrated = true;
+            }
+        }
+        if (indentSettingsMigrated || wordcountPreferencesRemoved) await this.saveSettings();
         const sectionStateKeysMigrated = migrateSectionStateKeys(this.settings);
         if (sectionStateKeysMigrated) await this.saveSettings();
         // Issue #73 — propagate the wikilink-writer toggle to MetadataParser
         setWriteSceneFieldsAsWikilinks(this.settings.writeFieldsAsWikilinks !== false);
-        // Issue #78 — propagate wordcount-exclusion toggles to MetadataParser
-        setWordcountExclusions({
-            comments: this.settings.excludeCommentsFromWordcount !== false,
-            checklists: this.settings.excludeChecklistFromWordcount === true,
-        });
         setWordcountLocale(normalizeStoryLineLocale(this.settings.defaultProjectLanguage));
         // Migrate any absolute OS paths in extraFolders to vault-relative
         // paths so the vault adapter can find them. Cross-platform safe.
@@ -1332,10 +1563,6 @@ export default class SceneCardsPlugin extends Plugin {
         registerBuiltinStatusColors(this.settings.statusColors || {});
         setWriteSceneFieldsAsWikilinks(this.settings.writeFieldsAsWikilinks !== false);
         setTopLevelMirrorEnabled(this.settings.universalFieldsMirrorTopLevel !== false);
-        setWordcountExclusions({
-            comments: this.settings.excludeCommentsFromWordcount !== false,
-            checklists: this.settings.excludeChecklistFromWordcount === true,
-        });
         setWordcountLocale(normalizeStoryLineLocale(this.sceneManager?.getEffectiveLocale() ?? this.settings.defaultProjectLanguage));
         const toSave: Record<string, unknown> = { ...this.settings };
         if (this._systemMigrationDone) {
@@ -1402,6 +1629,25 @@ export default class SceneCardsPlugin extends Plugin {
                 : defaultColor;
             root.style.setProperty(`--sl-status-${status}`, color);
         }
+    }
+
+    getManualIndentWidths(): { paragraph: string; inline: string } {
+        const tabIndent = this.settings.tabIndent || this.settings.manualFirstLineIndentWidth || '1.5em';
+        return {
+            paragraph: normalizeIndentWidth(tabIndent, '1.5em'),
+            inline: normalizeIndentWidth(
+                this.settings.inlineWidthMatchesTabIndent !== false ? tabIndent : this.settings.inlineIndentWidth,
+                '1.5em',
+            ),
+        };
+    }
+
+    applyManualIndentVariables(): void {
+        const root = activeDocument.documentElement;
+        const widths = this.getManualIndentWidths();
+        root.style.setProperty('--sl-manual-first-line-indent-width', widths.paragraph);
+        root.style.setProperty('--sl-inline-indent-width', widths.inline);
+        refreshManualIndentViews();
     }
 
     /**
@@ -1698,9 +1944,7 @@ export default class SceneCardsPlugin extends Plugin {
     ): Promise<void> {
         try {
             const adapter = this.app.vault.adapter;
-            if (!await adapter.exists(systemFolder)) {
-                await this.app.vault.createFolder(systemFolder);
-            }
+            if (!await adapter.exists(systemFolder)) return;
             const filePath = `${systemFolder}/${filename}`;
             const serialized = JSON.stringify(data, null, 2);
             // Issue #242 — skip the write when the serialized content is
@@ -2049,10 +2293,7 @@ export default class SceneCardsPlugin extends Plugin {
 
             const contents = JSON.stringify(data, null, 2);
 
-            // ensure folder exists
-            if (!await adapter.exists(folder)) {
-                await this.app.vault.createFolder(folder);
-            }
+            if (!await adapter.exists(folder)) return false;
             if (expectedProjectKey && this.sceneManager.activeProject?.filePath !== expectedProjectKey) return false;
 
             await adapter.write(filePath, contents);
@@ -2228,17 +2469,59 @@ export default class SceneCardsPlugin extends Plugin {
      * Open the Scene Details inspector in the right sidebar.
      * If already open, just reveal it.
      */
-    async openSceneInspector(): Promise<void> {
+    async openSceneInspector(filePath?: string): Promise<void> {
         const { workspace } = this.app;
         const existing = workspace.getLeavesOfType(SCENE_INSPECTOR_VIEW_TYPE);
         if (existing.length > 0) {
             workspace.revealLeaf(existing[0]);
+            if (filePath) workspace.trigger('storyline:scene-focus', filePath);
             return;
         }
         const leaf = workspace.getRightLeaf(false);
         if (leaf) {
             await leaf.setViewState({ type: SCENE_INSPECTOR_VIEW_TYPE, active: true });
             workspace.revealLeaf(leaf);
+            if (filePath) workspace.trigger('storyline:scene-focus', filePath);
+        }
+    }
+
+    async openCommentInText(filePath: string, commentId: string): Promise<void> {
+        const scene = this.sceneManager.getScene(filePath);
+        const file = this.app.vault.getAbstractFileByPath(filePath);
+        if (!(file instanceof TFile)) return;
+        const source = scene?.body || await this.app.vault.cachedRead(file);
+        if (findCommentSourceOffset(source, commentId) < 0) return;
+
+        for (const leaf of this.app.workspace.getLeavesOfType(MANUSCRIPT_VIEW_TYPE)) {
+            if (!(leaf.view instanceof ManuscriptView)) continue;
+            this.app.workspace.revealLeaf(leaf);
+            if (await leaf.view.scrollToComment(filePath, commentId)) return;
+        }
+
+        let leaf = this.app.workspace.getLeavesOfType('markdown').find((candidate) =>
+            candidate.view instanceof MarkdownView && candidate.view.file?.path === filePath
+        );
+        if (!leaf) {
+            leaf = this.app.workspace.getLeaf('tab');
+            await leaf.openFile(file);
+        }
+        if (!(leaf.view instanceof MarkdownView)) return;
+
+        const editor = leaf.view.editor;
+        const offset = findCommentSourceOffset(editor.getValue(), commentId);
+        if (offset < 0) return;
+        const position = editor.offsetToPos(offset);
+        this.app.workspace.setActiveLeaf(leaf, { focus: true });
+        editor.setCursor(position);
+        editor.scrollIntoView({ from: position, to: position }, true);
+        editor.focus();
+    }
+
+    private async focusCommentInSidebar(filePath: string, commentId: string): Promise<void> {
+        await this.openSceneInspector(filePath);
+        const leaf = this.app.workspace.getLeavesOfType(SCENE_INSPECTOR_VIEW_TYPE)[0];
+        if (leaf?.view instanceof SceneInspectorView) {
+            leaf.view.selectComment(filePath, commentId);
         }
     }
 
@@ -3295,13 +3578,19 @@ export default class SceneCardsPlugin extends Plugin {
      * Open a modal to create a new StoryLine project
      */
     async openNewProjectModal(): Promise<StoryLineProject | null> {
+        const existingSeries = await this.seriesManager.discoverSeries();
         return new Promise<StoryLineProject | null>((resolve) => {
             const modal = new Modal(this.app);
             modal.titleEl.setText('New StoryLine project');
             let title = '';
             let customFolder = '';
             let createAsSeries = false;
+            let addToExistingSeries = false;
             let seriesName = '';
+            let selectedSeriesFolder = existingSeries[0]?.folder ?? '';
+            let createAsSeriesToggle: ToggleComponent | null = null;
+            let addExistingSeriesToggle: ToggleComponent | null = null;
+            let existingSeriesSelect: Setting;
 
             // Series toggle at the top
             const seriesNameSetting = new Setting(modal.contentEl)
@@ -3317,12 +3606,49 @@ export default class SceneCardsPlugin extends Plugin {
                 .setName('Create as series')
                 .setDesc('Wrap this book in a series folder with a shared Codex.')
                 .addToggle((toggle: ToggleComponent) => {
+                    createAsSeriesToggle = toggle;
                     toggle.setValue(false);
                     toggle.onChange((v: boolean) => {
                         createAsSeries = v;
+                        if (v) {
+                            addToExistingSeries = false;
+                            addExistingSeriesToggle?.setValue(false);
+                        }
                         seriesNameSetting.settingEl.setCssStyles({ display: v ? '' : 'none' });
+                        existingSeriesSelect.settingEl.setCssStyles({ display: addToExistingSeries ? '' : 'none' });
                     });
                 });
+
+            new Setting(modal.contentEl)
+                .setName('Add to existing series')
+                .setDesc(existingSeries.length > 0
+                    ? 'Create this book inside a series and share its Codex.'
+                    : 'Create a series first to add another book.')
+                .addToggle((toggle: ToggleComponent) => {
+                    addExistingSeriesToggle = toggle;
+                    toggle.setValue(false);
+                    toggle.setDisabled(existingSeries.length === 0);
+                    toggle.onChange((v: boolean) => {
+                        addToExistingSeries = v;
+                        if (v) {
+                            createAsSeries = false;
+                            createAsSeriesToggle?.setValue(false);
+                        }
+                        seriesNameSetting.settingEl.setCssStyles({ display: createAsSeries ? '' : 'none' });
+                        existingSeriesSelect.settingEl.setCssStyles({ display: v ? '' : 'none' });
+                    });
+                });
+
+            existingSeriesSelect = new Setting(modal.contentEl)
+                .setName('Series')
+                .addDropdown((dropdown) => {
+                    for (const series of existingSeries) {
+                        dropdown.addOption(series.folder, series.meta.name);
+                    }
+                    if (selectedSeriesFolder) dropdown.setValue(selectedSeriesFolder);
+                    dropdown.onChange((value) => (selectedSeriesFolder = value));
+                });
+            existingSeriesSelect.settingEl.setCssStyles({ display: 'none' });
 
             // Book title
             new Setting(modal.contentEl)
@@ -3349,13 +3675,43 @@ export default class SceneCardsPlugin extends Plugin {
                             new Notice('Please enter a series name.');
                             return;
                         }
+                        if (addToExistingSeries && !selectedSeriesFolder) {
+                            new Notice('Please select a series.');
+                            return;
+                        }
+                        const safeTitle = title.trim().replace(/[\\/:*?"<>|]/g, '-');
+                        const safeSeriesName = seriesName.trim().replace(/[\\/:*?"<>|]/g, '-');
+                        if (addToExistingSeries) {
+                            const seriesFolderName = selectedSeriesFolder.split('/').pop() ?? '';
+                            if (safeTitle.toLowerCase() === seriesFolderName.toLowerCase()) {
+                                new Notice('The book title must differ from the series folder name.');
+                                return;
+                            }
+                        }
+                        if (createAsSeries && safeTitle.toLowerCase() === safeSeriesName.toLowerCase()) {
+                            new Notice(
+                                `Series name "${seriesName.trim()}" must differ from the book title. ` +
+                                `Please choose a different series name.`
+                            );
+                            return;
+                        }
                         try {
-                            const basePath = customFolder || undefined;
+                            const basePath = createAsSeries
+                                ? normalizePath(`${customFolder || this.settings.storyLineRoot}/${safeSeriesName}`)
+                                : addToExistingSeries
+                                    ? selectedSeriesFolder
+                                    : customFolder || undefined;
                             const project = await this.sceneManager.createProject(title.trim(), '', basePath);
                             await this.sceneManager.setActiveProject(project);
 
                             if (createAsSeries) {
-                                await this.seriesManager.createSeriesFromProject(seriesName.trim());
+                                await this.seriesManager.createSeriesFromProject(
+                                    seriesName.trim(),
+                                    customFolder || this.settings.storyLineRoot,
+                                    { skipLinkSettings: true },
+                                );
+                            } else if (addToExistingSeries) {
+                                await this.seriesManager.addProjectToSeries(selectedSeriesFolder, { skipLinkSettings: true });
                             }
 
                             this.refreshOpenViews();

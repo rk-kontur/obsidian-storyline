@@ -6,7 +6,7 @@ import { AddFieldModal } from './components/AddFieldModal';
 import type { UniversalFieldTemplate } from './services/FieldTemplateService';
 import { BeatSheetTemplate, BuiltinSceneStatus, BUILTIN_STATUS_DEFAULT_COLORS, BUILTIN_STATUS_ORDER, ColorCodingMode, CustomStatusDef, SceneStatus, SceneTemplate, ViewType, getStatusConfig, getStatusOrder, registerBuiltinStatusColors, registerCustomStatuses } from './models/Scene';
 import type { CharacterRelationCategory } from './models/Character';
-import { App, Modal, Notice, PluginSettingTab, Setting, SettingGroup, TFolder, TextAreaComponent, AbstractInputSuggest } from 'obsidian';
+import { App, Modal, Notice, PluginSettingTab, Setting, SettingGroup, TFolder, TextAreaComponent, AbstractInputSuggest, type DropdownComponent } from 'obsidian';
 import * as obsidian from 'obsidian';
 import { QUOTE_STYLE_OPTIONS, SUPPORTED_STORYLINE_LOCALES, normalizeStoryLineLocale, type QuoteStyle } from './utils/locale';
 
@@ -299,8 +299,7 @@ const COLOR_PALETTES: Record<Exclude<ColorScheme, 'custom'>, string[]> = {
  * Returns undefined for 'custom'.
  */
 export function getSchemeColors(scheme: ColorScheme): string[] | undefined {
-    if (scheme === 'custom') return undefined;
-    return COLOR_PALETTES[scheme];
+    return scheme === 'custom' ? undefined : COLOR_PALETTES[scheme];
 }
 
 // ── Sticky Note Color System ────────────────────────────────
@@ -642,6 +641,8 @@ export interface SceneCardsSettings {
     /** Remembered Character overview sort mode */
     characterSortBy: 'name' | 'modified' | 'created' | 'role' | 'manual';
     autoOpenNavigator: boolean;
+    /** Open selected scene details in the right sidebar instead of the current view's inspector. */
+    showSceneDetailsInSidebar: boolean;
     showNotesInKanban: boolean;
     showScenesInCorkboard: boolean;
     plotgridAutoNote: boolean;
@@ -902,21 +903,15 @@ export interface SceneCardsSettings {
      */
     warnOnCrossBookMove?: boolean;
 
-    /**
-     * Issue #78 — when true, Obsidian `%%comment%%` blocks are stripped
-     * from scene bodies before counting words. Defaults to true so that
-     * `wordcount` reflects what the reader will actually see.
-     */
     /** Count unit for scene length displays: 'words' (default) or 'chars'. */
     countUnit?: 'words' | 'chars';
-    excludeCommentsFromWordcount?: boolean;
-
-    /**
-     * Issue #78 — when true, markdown task lines (`- [ ] …`, `- [x] …`)
-     * are also dropped from the wordcount. Defaults to false because some
-     * authors keep checklists as production notes that ship with the manuscript.
-     */
-    excludeChecklistFromWordcount?: boolean;
+    /** Scribe-compatible CSS length for explicit per-paragraph Tab indentation. */
+    tabIndent?: string;
+    /** When true, use tabIndent for each inline spacer. */
+    inlineWidthMatchesTabIndent?: boolean;
+    /** Legacy StoryLine key; migrated to tabIndent when settings are loaded. */
+    manualFirstLineIndentWidth?: string;
+    inlineIndentWidth?: string;
 
     /**
      * Default BCP-47 language tag applied to newly created projects (e.g. `'en'`,
@@ -1035,6 +1030,7 @@ export const DEFAULT_SETTINGS: SceneCardsSettings = {
     researchActiveType: null,
     characterSortBy: 'name',
     autoOpenNavigator: true,
+    showSceneDetailsInSidebar: true,
     showNotesInKanban: false,
     showScenesInCorkboard: true,
     plotgridAutoNote: true,
@@ -1143,8 +1139,9 @@ export const DEFAULT_SETTINGS: SceneCardsSettings = {
     universalFieldsMirrorTopLevel: true,
     seriesArcView: false,
     warnOnCrossBookMove: true,
-    excludeCommentsFromWordcount: true,
-    excludeChecklistFromWordcount: false,
+    tabIndent: '1.5em',
+    inlineWidthMatchesTabIndent: true,
+    inlineIndentWidth: '1.5em',
     defaultProjectLanguage: 'en',
     quoteStyle: 'straight',
     defaultSceneFrontmatter: '',
@@ -1227,6 +1224,16 @@ export class SceneCardsSettingTab extends PluginSettingTab {
                     this.plugin.settings.autoOpenNavigator = value;
                     await this.plugin.saveSettings();
                         }));
+
+        new Setting(generalBody)
+            .setName('Show scene details in right sidebar')
+            .setDesc('When enabled, selecting a scene opens its details in the right sidebar. Turn this off to use the inspector inside the current view.')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.showSceneDetailsInSidebar ?? true)
+                .onChange(async (value) => {
+                    this.plugin.settings.showSceneDetailsInSidebar = value;
+                    await this.plugin.saveSettings();
+                }));
 
         new Setting(generalBody)
             .setName('Open entities in StoryLine view from file explorer')
@@ -1908,26 +1915,137 @@ export class SceneCardsSettingTab extends PluginSettingTab {
                 });
             });
 
-        // ── Issue #78 — Wordcount exclusions ──
+        new Setting(writingBody).setName('Indents').setHeading();
+
+        const indentWidthPresets: Array<[string, string]> = [
+            ['1em', 'Small (1em)'],
+            ['1.5em', 'Medium (1.5em)'],
+            ['2em', 'Large (2em)'],
+            ['3em', 'Extra-large (3em)'],
+            ['0.5in', 'Half inch'],
+        ];
+        const hasPresetWidth = (width: string): boolean => indentWidthPresets.some(([value]) => value === width);
+        const widthToPixels = (width: string | undefined, fallback: number): string => {
+            const match = width?.match(/^(-?\d+(?:\.\d+)?)(px|em|rem|pt|in|cm|mm)$/i);
+            if (!match) return String(fallback);
+            const amount = Number(match[1]);
+            const factors: Record<string, number> = {
+                px: 1, em: 16, rem: 16, pt: 96 / 72, in: 96, cm: 96 / 2.54, mm: 96 / 25.4,
+            };
+            return String(Math.round(amount * factors[match[2].toLowerCase()]));
+        };
+
+        const initialTabIndent = this.plugin.settings.tabIndent || '1.5em';
+        const initialInlineIndent = this.plugin.settings.inlineWidthMatchesTabIndent !== false
+            ? initialTabIndent
+            : this.plugin.settings.inlineIndentWidth || '1.5em';
+        let tabCustomSetting: Setting | undefined;
+        let inlineCustomSetting: Setting | undefined;
+        let inlineWidthDropdown: DropdownComponent | undefined;
+        let inlineCustomInput: HTMLInputElement | undefined;
+        const setSettingHidden = (setting: Setting | undefined, hidden: boolean): void => {
+            setting?.settingEl.classList.toggle('sl-indent-setting-hidden', hidden);
+        };
+
         new Setting(writingBody)
-            .setName('Exclude `%%comments%%` from wordcount')
-            .setDesc('Issue #78 — strip Obsidian comment blocks (anything between `%%` markers) before counting words. Keeps `wordcount` aligned with what readers will actually see.')
+            .setName('Tab indent per paragraph')
+            .addDropdown(dropdown => {
+                for (const [value, label] of indentWidthPresets) dropdown.addOption(value, label);
+                dropdown.addOption('__custom__', 'Custom (px)');
+                dropdown.setValue(hasPresetWidth(initialTabIndent) ? initialTabIndent : '__custom__');
+                dropdown.onChange(async value => {
+                    setSettingHidden(tabCustomSetting, value !== '__custom__');
+                    if (value === '__custom__') return;
+                    this.plugin.settings.tabIndent = value;
+                    if (this.plugin.settings.inlineWidthMatchesTabIndent !== false) {
+                        this.plugin.settings.inlineIndentWidth = value;
+                        inlineWidthDropdown?.setValue(value);
+                        setSettingHidden(inlineCustomSetting, true);
+                    }
+                    this.plugin.applyManualIndentVariables();
+                    await this.plugin.saveSettings();
+                });
+            });
+
+        tabCustomSetting = new Setting(writingBody)
+            .setName('Tab indent (px)')
+            .addText(text => {
+                text.inputEl.type = 'number';
+                text.inputEl.min = '0';
+                text.inputEl.max = '400';
+                text.inputEl.step = '1';
+                text.setValue(widthToPixels(initialTabIndent, 24)).onChange(async value => {
+                    const pixels = Math.max(0, Math.min(400, Number(value)));
+                    if (!Number.isFinite(pixels)) return;
+                    const width = `${pixels}px`;
+                    this.plugin.settings.tabIndent = width;
+                    if (this.plugin.settings.inlineWidthMatchesTabIndent !== false) {
+                        this.plugin.settings.inlineIndentWidth = width;
+                        inlineWidthDropdown?.setValue('__custom__');
+                        setSettingHidden(inlineCustomSetting, false);
+                        if (inlineCustomInput) inlineCustomInput.value = String(pixels);
+                    }
+                    this.plugin.applyManualIndentVariables();
+                    await this.plugin.saveSettings();
+                });
+            });
+        setSettingHidden(tabCustomSetting, hasPresetWidth(initialTabIndent));
+
+        new Setting(writingBody)
+            .setName('Match inline spacer width to paragraph indent')
             .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.excludeCommentsFromWordcount !== false)
-                .onChange(async (value) => {
-                    this.plugin.settings.excludeCommentsFromWordcount = value;
+                .setValue(this.plugin.settings.inlineWidthMatchesTabIndent !== false)
+                .onChange(async value => {
+                    this.plugin.settings.inlineWidthMatchesTabIndent = value;
+                    if (value) {
+                        this.plugin.settings.inlineIndentWidth = this.plugin.settings.tabIndent || '1.5em';
+                        inlineWidthDropdown?.setValue(hasPresetWidth(this.plugin.settings.inlineIndentWidth) ? this.plugin.settings.inlineIndentWidth : '__custom__');
+                        if (inlineCustomInput) inlineCustomInput.value = widthToPixels(this.plugin.settings.inlineIndentWidth, 24);
+                        setSettingHidden(inlineCustomSetting, hasPresetWidth(this.plugin.settings.inlineIndentWidth));
+                    }
+                    inlineWidthDropdown?.setDisabled(value);
+                    if (inlineCustomInput) inlineCustomInput.disabled = value;
+                    this.plugin.applyManualIndentVariables();
                     await this.plugin.saveSettings();
                 }));
 
         new Setting(writingBody)
-            .setName('Also ignore checkbox lines (`- [ ]`, `- [x]`)')
-            .setDesc('Issue #78 — also drop Markdown task lines from the wordcount. Off by default because some authors keep checklists in the manuscript body.')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.excludeChecklistFromWordcount === true)
-                .onChange(async (value) => {
-                    this.plugin.settings.excludeChecklistFromWordcount = value;
+            .setName('Inline spacer width')
+            .addDropdown(dropdown => {
+                inlineWidthDropdown = dropdown;
+                for (const [value, label] of indentWidthPresets) dropdown.addOption(value, label);
+                dropdown.addOption('__custom__', 'Custom (px)');
+                dropdown.setValue(hasPresetWidth(initialInlineIndent) ? initialInlineIndent : '__custom__');
+                dropdown.setDisabled(this.plugin.settings.inlineWidthMatchesTabIndent !== false);
+                dropdown.onChange(async value => {
+                    setSettingHidden(inlineCustomSetting, value !== '__custom__');
+                    if (value === '__custom__') return;
+                    this.plugin.settings.inlineIndentWidth = value;
+                    this.plugin.applyManualIndentVariables();
                     await this.plugin.saveSettings();
-                }));
+                });
+            });
+
+        inlineCustomSetting = new Setting(writingBody)
+            .setName('Inline spacer width (px)')
+            .addText(text => {
+                inlineCustomInput = text.inputEl;
+                text.inputEl.type = 'number';
+                text.inputEl.min = '0';
+                text.inputEl.max = '400';
+                text.inputEl.step = '1';
+                text.setValue(widthToPixels(initialInlineIndent, 24))
+                    .setDisabled(this.plugin.settings.inlineWidthMatchesTabIndent !== false)
+                    .onChange(async value => {
+                        if (this.plugin.settings.inlineWidthMatchesTabIndent !== false) return;
+                        const pixels = Math.max(0, Math.min(400, Number(value)));
+                        if (!Number.isFinite(pixels)) return;
+                        this.plugin.settings.inlineIndentWidth = `${pixels}px`;
+                        this.plugin.applyManualIndentVariables();
+                        await this.plugin.saveSettings();
+                    });
+            });
+        setSettingHidden(inlineCustomSetting, hasPresetWidth(initialInlineIndent));
 
         // ── Multi-language support — default project language ──
         new Setting(writingBody)

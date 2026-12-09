@@ -122,7 +122,7 @@ export class InlineSuggest {
             e.preventDefault();
             if (this.activeIndex >= 0 && this.activeIndex < this.items.length) {
                 this.selectItem(this.activeIndex);
-            } else {
+            } else if (this.allowNew) {
                 // Commit raw value
                 const val = this.inputEl.value.trim();
                 if (val) {
@@ -148,7 +148,7 @@ export class InlineSuggest {
             this.removeDropdown();
             // If the input still has a value, commit it
             const val = this.inputEl.value.trim();
-            if (val) {
+            if (val && this.allowNew) {
                 this.commit(val);
             } else {
                 this.onDismiss?.();
@@ -381,6 +381,8 @@ export interface TagPillInputOptions {
     keepOpenOnSelect?: boolean;
     /** Optional: background colour for a pill (e.g. the plotline colour) */
     getColor?: (value: string) => string | undefined;
+    /** Optional mapping from a stored value to its visible suggestion label. */
+    getDisplayLabel?: (value: string) => string;
 }
 
 export function renderTagPillInput(opts: TagPillInputOptions): { refresh: (values: string[], highlightValue?: string) => void } {
@@ -453,6 +455,7 @@ export function renderTagPillInput(opts: TagPillInputOptions): { refresh: (value
             placeholder: placeholder ?? 'Type to add…',
             allowNew: true,
             keepOpenOnSelect: opts.keepOpenOnSelect ?? true,
+            getDisplayLabel: opts.getDisplayLabel,
         });
     };
 

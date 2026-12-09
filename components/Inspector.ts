@@ -24,6 +24,10 @@ export class InspectorComponent {
     private sceneManager: SceneManager;
     private container: HTMLElement;
     private currentScene: Scene | null = null;
+    private markdownRenderComponent: obsidian.Component | null = null;
+    private sceneDraftRenderComponent: obsidian.Component | null = null;
+    private sceneDraftRenderGeneration = 0;
+    private notesRenderGeneration = 0;
     private onEdit: (scene: Scene) => void;
     private onDelete: (scene: Scene) => void;
     private onRefresh: () => void;
@@ -56,6 +60,25 @@ export class InspectorComponent {
         this.onDelete = callbacks.onDelete;
         this.onRefresh = callbacks.onRefresh;
         this.onStatusChange = callbacks.onStatusChange;
+    }
+
+    private clearMarkdownRenderComponent(): void {
+        this.markdownRenderComponent?.unload();
+        this.markdownRenderComponent = null;
+    }
+
+    private clearSceneDraftRenderComponent(): void {
+        this.sceneDraftRenderGeneration++;
+        this.sceneDraftRenderComponent?.unload();
+        this.sceneDraftRenderComponent = null;
+    }
+
+    private createMarkdownRenderComponent(): obsidian.Component {
+        this.clearMarkdownRenderComponent();
+        const component = new obsidian.Component();
+        component.load();
+        this.markdownRenderComponent = component;
+        return component;
     }
 
     /**
@@ -94,6 +117,9 @@ export class InspectorComponent {
      */
     hide(): void {
         this.currentScene = null;
+        this.notesRenderGeneration++;
+        this.clearMarkdownRenderComponent();
+        this.clearSceneDraftRenderComponent();
         this.container.setCssStyles({ display: 'none' });
     }
 
@@ -104,6 +130,9 @@ export class InspectorComponent {
         const scene = this.currentScene;
         if (!scene) return;
 
+        this.notesRenderGeneration++;
+        this.clearMarkdownRenderComponent();
+        this.clearSceneDraftRenderComponent();
         this.container.empty();
         this.container.addClass('story-line-inspector');
 
@@ -611,7 +640,13 @@ export class InspectorComponent {
         // ── Scene Draft (body text — editable) ──
         {
             const descSection = this.container.createDiv('inspector-section');
-            descSection.createSpan({ cls: 'inspector-label', text: 'Scene Draft:' });
+            const draftHeader = descSection.createDiv('inspector-draft-header');
+            draftHeader.createSpan({ cls: 'inspector-label', text: 'Scene Draft:' });
+            const previewToggle = draftHeader.createEl('button', {
+                cls: 'clickable-icon inspector-draft-preview-toggle',
+                attr: { type: 'button', title: 'Preview scene draft', 'aria-label': 'Preview scene draft' },
+            });
+            obsidian.setIcon(previewToggle, 'eye');
             const descInput = descSection.createEl('textarea', {
                 cls: 'inspector-description-input',
                 attr: { placeholder: 'Write your scene draft here…', rows: '12' },
@@ -622,6 +657,31 @@ export class InspectorComponent {
                 padding: '6px 8px',
                 resize: 'vertical',
             });
+            const draftPreview = descSection.createDiv('inspector-draft-preview markdown-rendered');
+            draftPreview.setCssStyles({ display: 'none' });
+
+            previewToggle.addEventListener('click', () => {
+                const previewIsVisible = draftPreview.style.display !== 'none';
+                if (previewIsVisible) {
+                    this.clearSceneDraftRenderComponent();
+                    draftPreview.empty();
+                    draftPreview.setCssStyles({ display: 'none' });
+                    descInput.setCssStyles({ display: '' });
+                    previewToggle.title = 'Preview scene draft';
+                    previewToggle.setAttribute('aria-label', 'Preview scene draft');
+                    obsidian.setIcon(previewToggle, 'eye');
+                    descInput.focus();
+                    return;
+                }
+
+                descInput.setCssStyles({ display: 'none' });
+                draftPreview.setCssStyles({ display: 'block' });
+                previewToggle.title = 'Edit scene draft';
+                previewToggle.setAttribute('aria-label', 'Edit scene draft');
+                obsidian.setIcon(previewToggle, 'pencil');
+                void this.renderSceneDraftPreview(draftPreview, descInput.value, scene);
+            });
+
             descInput.addEventListener('change', async () => {
                 const val = descInput.value;
                 await this.sceneManager.updateScene(scene.filePath, { body: val });
@@ -941,6 +1001,25 @@ export class InspectorComponent {
         }
     }
 
+    private renderSetupPayoffLabel(
+        container: HTMLElement,
+        setupScene: Scene,
+        payoffScene: Scene,
+        rawReference: string,
+    ): void {
+        const row = container.createDiv('inspector-sp-label-row');
+        row.createSpan({ cls: 'inspector-sp-label-name', text: `${payoffScene.title}:` });
+        const input = row.createEl('input', {
+            cls: 'inspector-sp-label-input',
+            attr: { type: 'text', placeholder: 'Optional payoff label' },
+        });
+        input.value = this.sceneManager.getSetupPayoffLabel(setupScene, payoffScene, rawReference) ?? '';
+        input.setAttribute('aria-label', `Payoff label for ${payoffScene.title}`);
+        input.addEventListener('change', () => {
+            void this.sceneManager.setSetupPayoffLabel(setupScene, payoffScene, input.value);
+        });
+    }
+
     /**
      * Render the Setup / Payoff tracking section
      */
@@ -948,7 +1027,8 @@ export class InspectorComponent {
         const section = this.container.createDiv('inspector-section inspector-setup-payoff');
         section.createSpan({ cls: 'inspector-label', text: 'Setup / Payoff:' });
 
-        const allSceneTitles = this.sceneManager.getAllScenes()
+        const allScenes = this.sceneManager.getAllScenes();
+        const allSceneTitles = allScenes
             .filter(s => s.filePath !== scene.filePath)
             .map(s => s.title)
             .filter(Boolean);
@@ -984,16 +1064,24 @@ export class InspectorComponent {
                 // Remove reverse links for removed entries
                 for (const title of oldValues) {
                     if (!values.includes(title)) {
-                        const targetScene = this.sceneManager.getAllScenes().find(s => s.title === title);
+                        const targetScene = allScenes.find(s => s.title === title);
+                        if (targetScene) await this.sceneManager.setSetupPayoffLabel(scene, targetScene, '');
                         if (targetScene && targetScene.setup_scenes?.includes(scene.title)) {
                             const rev = targetScene.setup_scenes.filter(s => s !== scene.title);
                             await this.sceneManager.updateScene(targetScene.filePath, { setup_scenes: rev });
                         }
                     }
                 }
+                this.onRefresh();
             },
             placeholder: 'Search scenes…',
         });
+
+        const payoffLabels = section.createDiv('inspector-sp-labels');
+        for (const title of scene.payoff_scenes || []) {
+            const payoffScene = allScenes.find(s => s.title === title);
+            if (payoffScene) this.renderSetupPayoffLabel(payoffLabels, scene, payoffScene, title);
+        }
 
         // --- "Set up by" (scenes that set this one up) ---
         const setupLabel = section.createDiv('inspector-sp-row');
@@ -1026,20 +1114,27 @@ export class InspectorComponent {
                 // Remove reverse links for removed entries
                 for (const title of oldValues) {
                     if (!values.includes(title)) {
-                        const sourceScene = this.sceneManager.getAllScenes().find(s => s.title === title);
+                        const sourceScene = allScenes.find(s => s.title === title);
+                        if (sourceScene) await this.sceneManager.setSetupPayoffLabel(sourceScene, scene, '');
                         if (sourceScene && sourceScene.payoff_scenes?.includes(scene.title)) {
                             const rev = sourceScene.payoff_scenes.filter(s => s !== scene.title);
                             await this.sceneManager.updateScene(sourceScene.filePath, { payoff_scenes: rev });
                         }
                     }
                 }
+                this.onRefresh();
             },
             placeholder: 'Search scenes…',
         });
 
+        const setupLabels = section.createDiv('inspector-sp-labels');
+        for (const title of scene.setup_scenes || []) {
+            const setupScene = allScenes.find(s => s.title === title);
+            if (setupScene) this.renderSetupPayoffLabel(setupLabels, setupScene, scene, scene.title);
+        }
+
         // Warning: dangling setup (this scene sets up something but the target doesn't exist)
         if (scene.payoff_scenes?.length) {
-            const allScenes = this.sceneManager.getAllScenes();
             const dangling = scene.payoff_scenes.filter(target => {
                 const targetScene = allScenes.find(s => s.title === target);
                 return !targetScene;
@@ -1285,9 +1380,35 @@ export class InspectorComponent {
      * Click to edit (textarea), blur to save & return to preview.
      * Checkboxes are interactive in preview mode.
      */
+    private async renderSceneDraftPreview(container: HTMLElement, source: string, scene: Scene): Promise<void> {
+        this.clearSceneDraftRenderComponent();
+        const generation = this.sceneDraftRenderGeneration;
+        container.empty();
+        if (!source.trim()) {
+            container.createDiv({ cls: 'inspector-draft-preview-empty', text: 'Nothing to preview.' });
+            return;
+        }
+
+        const component = new obsidian.Component();
+        component.load();
+        this.sceneDraftRenderComponent = component;
+        try {
+            await obsidian.MarkdownRenderer.render(this.plugin.app, source, container, scene.filePath, component);
+        } catch (error) {
+            if (generation === this.sceneDraftRenderGeneration) {
+                console.warn('StoryLine: scene draft preview failed to render', error);
+                container.empty();
+                container.createDiv({ cls: 'inspector-draft-preview-empty', text: 'Preview unavailable.' });
+            }
+        }
+    }
+
     private async renderInspectorNotesLive(container: HTMLElement, scene: Scene): Promise<void> {
+        const generation = ++this.notesRenderGeneration;
+        this.clearMarkdownRenderComponent();
         container.empty();
         const notesText = await this.getCurrentSceneNotesText(scene);
+        if (generation !== this.notesRenderGeneration) return;
         scene.notes = notesText || undefined;
 
         if (!notesText) {
@@ -1307,7 +1428,7 @@ export class InspectorComponent {
             notesText,
             previewEl,
             scene.filePath,
-            this,
+            this.createMarkdownRenderComponent(),
         );
 
         // Click on preview → switch to editor (but not on links/checkboxes)
@@ -1353,6 +1474,8 @@ export class InspectorComponent {
     }
 
     private renderInspectorNotesEditor(container: HTMLElement, scene: Scene, currentNotes: string): void {
+        this.notesRenderGeneration++;
+        this.clearMarkdownRenderComponent();
         container.empty();
         const editorEl = container.createDiv('inspector-notes-live is-editing');
 
