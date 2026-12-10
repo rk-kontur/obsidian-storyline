@@ -1,10 +1,12 @@
+# What this is
+
 This is the README about what is different in my extended fork of [Jan Sandström's fantastic StoryLine](https://github.com/PixeroJan/obsidian-storyline). You find Jan's full README [here in this fork](https://github.com/rk-kontur/obsidian-storyline/blob/_storyline-extended/README.md) or [in his original repository](https://github.com/PixeroJan/obsidian-storyline#readme).
 
 This extended version is based on Jan's release **1.11.19** and was created on **9 December 2026** (fork release [1.11.19-km.39](https://github.com/rk-kontur/obsidian-storyline/releases/tag/1.11.19-km.39)). Jan's current version: [![Jan's current version](https://img.shields.io/github/v/release/PixeroJan/obsidian-storyline?label=StoryLine&sort=semver)](https://github.com/PixeroJan/obsidian-storyline/releases/latest)
 
 # What is different from Jan's fantastic original
 
-Everything listed below is added by the fork. Everything else is Jan's work.
+Everything listed below is added by the fork. Everything else is Jan's work. My massive thanks go to his incredible effort, creating the best plugin for writing in Obsidian - and apart from that: the best writing tool that I know of. The things below I added since they complement my personal workflow.
 
 > [!IMPORTANT]
 > The fork has its own plugin id (`storyline-km`). Never enable it in the same vault as the original StoryLine. Install and update it with [BRAT](https://github.com/TfTHacker/obsidian42-brat) using `rk-kontur/obsidian-storyline`.
