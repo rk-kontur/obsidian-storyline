@@ -20,7 +20,7 @@ The things below I added since they complement my personal workflow.
 ### Define volumes as groups of acts
 In **Manage story structure → Volumes** you give each volume a title, its first and last act, a word goal and a deadline. Scenes, numbering and file names stay untouched. Prologue and Epilogue belong to no volume. There is also a separate command, **Manage volumes**.
 
-<img width="600" height="1682" alt="image" src="https://github.com/user-attachments/assets/ad0b66c1-db7c-4d99-ba68-2c40ed0f9aa5" />
+<img width="600" alt="image" src="https://github.com/user-attachments/assets/ad0b66c1-db7c-4d99-ba68-2c40ed0f9aa5" />
 
 *Manage story structure with the volume manager*
 
