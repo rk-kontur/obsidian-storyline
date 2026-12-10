@@ -6,7 +6,9 @@ This extended version is based on Jan's release **1.11.19** and was created on *
 
 # What is different from Jan's fantastic original
 
-Everything listed below is added by the fork. Everything else is Jan's work. My massive thanks go to his incredible effort, creating the best plugin for writing in Obsidian - and apart from that: the best writing tool that I know of. The things below I added since they complement my personal workflow.
+Everything listed below is added by the fork. Everything else is Jan's work. My massive thanks go to his incredible effort, creating the best plugin for writing in Obsidian - and apart from that: the best writing tool that I know of. If you use it: please support his work!
+
+The things below I added since they complement my personal workflow.
 
 > [!IMPORTANT]
 > The fork has its own plugin id (`storyline-km`). Never enable it in the same vault as the original StoryLine. Install and update it with [BRAT](https://github.com/TfTHacker/obsidian42-brat) using `rk-kontur/obsidian-storyline`.
