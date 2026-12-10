@@ -5,12 +5,12 @@ name: Release notes km
 # added to the changelog. release-km.yml never overwrites a text that is
 # already set.
 # Start: push `.github/release-notes-request` (containing the version) to
-# _testing, or run manually (workflow_dispatch only works once this file is
+# _storyline-extended, or run manually (workflow_dispatch only works once this file is
 # on the default branch).
 
 on:
   push:
-    branches: [_testing]
+    branches: [_storyline-extended]
     paths: [".github/release-notes-request"]
   workflow_dispatch:
     inputs:
