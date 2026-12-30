@@ -18,6 +18,7 @@ import { openConfirmModal } from './ConfirmModal';
 import { pickVaultFolder } from './FolderPicker';
 import { getVaultMarkdownFiles } from '../utils/vault';
 import { displayFolderSourceValue, serializeFolderSourceValue } from '../services/FieldTemplateService';
+import { setInlineStyleProperty } from '../utils/staticStyles';
 
 /** Composite-key separator used to namespace fields inside custom sections. */
 export const CUSTOM_SECTION_KEY_SEP = ' :: ';
@@ -516,7 +517,9 @@ function renderOneSection<T extends { custom?: Record<string, CustomFieldValue> 
             const fname = def.name;
             const key = compositeKey(sec.title, fname);
             const row = body.createDiv(`${fieldRowLabel} ${customRowLabel}`);
-            row.createEl('label', { cls: fieldLabelLabel, text: fname });
+            const labelRow = row.createDiv('codex-custom-field-label-row');
+            labelRow.createEl('label', { cls: fieldLabelLabel, text: fname });
+            const fieldActions = labelRow.createDiv('codex-custom-field-actions');
 
             // Render the input element appropriate for the field's type.
             // Mirrors the universal field renderers so users get the same
@@ -743,7 +746,7 @@ function renderOneSection<T extends { custom?: Record<string, CustomFieldValue> 
 
             // Edit field — opens the Add modal pre-filled so users can
             // tweak type, placeholder, options without removing/re-adding.
-            const editBtn = row.createSpan({
+            const editBtn = fieldActions.createSpan({
                 cls: customRemoveLabel,
                 attr: { 'aria-label': 'Edit field', role: 'button' },
             });
@@ -783,7 +786,7 @@ function renderOneSection<T extends { custom?: Record<string, CustomFieldValue> 
             });
 
             // Move field up — icon-only span
-            const fUpBtn = row.createSpan({
+            const fUpBtn = fieldActions.createSpan({
                 cls: customRemoveLabel,
                 attr: { 'aria-label': 'Move field up', role: 'button' },
             });
@@ -799,7 +802,7 @@ function renderOneSection<T extends { custom?: Record<string, CustomFieldValue> 
             });
 
             // Move field down — icon-only span
-            const fDownBtn = row.createSpan({
+            const fDownBtn = fieldActions.createSpan({
                 cls: customRemoveLabel,
                 attr: { 'aria-label': 'Move field down', role: 'button' },
             });
@@ -814,7 +817,7 @@ function renderOneSection<T extends { custom?: Record<string, CustomFieldValue> 
                 host.requestRerender();
             });
 
-            const moveSectionBtn = row.createSpan({
+            const moveSectionBtn = fieldActions.createSpan({
                 cls: customRemoveLabel,
                 attr: { 'aria-label': 'Move field to another section', role: 'button' },
             });
@@ -850,7 +853,7 @@ function renderOneSection<T extends { custom?: Record<string, CustomFieldValue> 
                 menu.showAtMouseEvent(e);
             });
 
-            const removeBtn = row.createSpan({
+            const removeBtn = fieldActions.createSpan({
                 cls: customRemoveLabel,
                 attr: { 'aria-label': 'Remove field', role: 'button' },
             });
@@ -1090,7 +1093,7 @@ export class AddSectionFieldModal extends Modal {
             });
         refreshLinkTargetVisibility = () => {
             const enabled = (type === 'dropdown' || type === 'multi-select') && !!folderSource.trim();
-            linkTargetSetting.settingEl.style.display = enabled ? '' : 'none';
+            setInlineStyleProperty(linkTargetSetting.settingEl, "display", enabled ? '' : 'none');
             if (!enabled) linkTarget = false;
         };
         refreshLinkTargetVisibility();

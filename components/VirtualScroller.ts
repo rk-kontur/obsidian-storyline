@@ -1,4 +1,5 @@
-/* eslint-disable @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
+
+import { applyStaticStyleClasses } from '../utils/staticStyles';/* eslint-disable @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 /**
  * VirtualScroller — lightweight windowed renderer for lists inside a
  * scrollable container.
@@ -73,6 +74,7 @@ export class VirtualScroller<T> {
             return;
         }
 
+        this.container.addClass('virtual-scroll-active');
         this.innerEl = this.container.createDiv({ cls: 'virtual-scroll-inner' });
         this.topSpacer = this.innerEl.createDiv({ cls: 'virtual-scroll-spacer' });
         this.contentEl = this.innerEl.createDiv({ cls: 'virtual-scroll-content' });
@@ -103,6 +105,7 @@ export class VirtualScroller<T> {
             this.container.removeEventListener('scroll', this.scrollHandler);
             this.scrollHandler = null;
         }
+        this.container.removeClass('virtual-scroll-active');
     }
 
     /**
@@ -196,8 +199,8 @@ export class VirtualScroller<T> {
         const topPx = this.cumulativeOffset(start);
         let bottomPx = 0;
         for (let i = end; i < this.items.length; i++) bottomPx += this.heightAt(i);
-        this.topSpacer.setCssStyles({ height: `${topPx}px` });
-        this.bottomSpacer.setCssStyles({ height: `${bottomPx}px` });
+        applyStaticStyleClasses(this.topSpacer, [], { height: `${topPx}px` });
+        applyStaticStyleClasses(this.bottomSpacer, [], { height: `${bottomPx}px` });
 
         // Render visible items
         this.contentEl.empty();

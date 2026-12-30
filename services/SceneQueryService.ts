@@ -1,6 +1,5 @@
  
 import { Scene, SceneFilter, SortConfig, getStatusOrder } from '../models/Scene';
-import { sceneHasAnyCharacter } from '../utils/sceneCharacters';
 import { compareActChapter, getActDisplayLabel } from '../utils/actChapter';
 import { parseSceneLocations } from './MetadataParser';
 
@@ -273,9 +272,8 @@ export class SceneQueryService {
     /**
      * Get project statistics
      */
-    getStatistics(excludeArcAnchor = false, scenesOverride?: Scene[]) {
-        // scenesOverride: compute the same statistics for a subset (fork: one volume)
-        const scenes = scenesOverride ?? this.sceneStore.getAllScenes();
+    getStatistics(excludeArcAnchor = false, sceneSource?: Scene[]) {
+        const scenes = sceneSource ?? this.sceneStore.getAllScenes();
         const activeScenes = scenes.filter(scene => !scene.inactive && !scene.corkboardNote);
         const totalScenes = activeScenes.length;
         const statusCounts: Record<string, number> = {};
@@ -304,14 +302,7 @@ export class SceneQueryService {
                 totalChars += charCount;
                 const targetWords = scene.target_wordcount || 0;
                 totalTargetWords += targetWords;
-                // Estimate target character count: if charcount exists and target_wordcount exists,
-                // compute the char-to-word ratio and apply to target. Otherwise use charcount.
-                if (targetWords > 0 && wordCount > 0) {
-                    const ratio = charCount / wordCount;
-                    totalTargetChars += Math.round(targetWords * ratio);
-                } else if (charCount > 0) {
-                    totalTargetChars += charCount;
-                }
+                totalTargetChars += scene.target_charcount || 0;
             }
 
             // Acts
@@ -373,8 +364,11 @@ export class SceneQueryService {
             return false;
         }
         if (filter.characters?.length) {
-            // fork: the POV character counts as a character of the scene
-            if (!sceneHasAnyCharacter(scene, filter.characters)) {
+            const sceneCharacters = new Set([
+                ...(scene.characters || []).map(character => character.trim().toLowerCase()),
+                ...(scene.pov ? [scene.pov.trim().toLowerCase()] : []),
+            ]);
+            if (!filter.characters.some(character => sceneCharacters.has(character.trim().toLowerCase()))) {
                 return false;
             }
         }

@@ -1,10 +1,12 @@
-/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises -- DOM/event handlers and Obsidian dynamic API */
+/* eslint-disable @typescript-eslint/no-floating-promises -- DOM/event handlers and Obsidian dynamic API */
 import * as obsidian from 'obsidian';
 import type SceneCardsPlugin from '../main';
 import { SceneManager } from '../services/SceneManager';
 import { Scene, getStatusOrder, resolveStatusCfg } from '../models/Scene';
 import { renderAutocompleteInput, renderTagPillInput } from './InlineSuggest';
 import { parseSceneLocations } from '../services/MetadataParser';
+import { runAsyncCallback } from '../utils/asyncCallback';
+import { applyStaticStyleClasses } from '../utils/staticStyles';
 
 /**
  * Lightweight "Info" side panel — a planning-focused mini Inspector.
@@ -162,7 +164,7 @@ export class InfoPanelComponent {
         obsidian.setIcon(chevron, 'chevron-down');
 
         const menu = dropdown.createDiv('sl-info-status-menu');
-        menu.setCssStyles({ display: 'none' });
+        applyStaticStyleClasses(menu, [{ property: "display", className: "sl-generated-style-display-none" }]);
 
         for (const s of getStatusOrder()) {
             const cfg = resolveStatusCfg(s);
@@ -172,22 +174,22 @@ export class InfoPanelComponent {
             const itemIcon = item.createSpan({ cls: 'sl-info-status-icon' });
             obsidian.setIcon(itemIcon, cfg.icon);
             item.createSpan({ text: cfg.label });
-            item.addEventListener('click', async () => {
-                menu.setCssStyles({ display: 'none' });
+            item.addEventListener('click',  () => runAsyncCallback(async () => {
+                applyStaticStyleClasses(menu, [{ property: "display", className: "sl-generated-style-display-none" }]);
                 await this.sceneManager.updateScene(scene.filePath, { status: s });
                 scene.status = s;
                 this.render();
-            });
+            }));
         }
 
         button.addEventListener('click', (e) => {
             e.stopPropagation();
             const visible = menu.style.display !== 'none';
-            menu.setCssStyles({ display: visible ? 'none' : 'block' });
+            applyStaticStyleClasses(menu, [], { display: visible ? 'none' : 'block' });
         });
         const closeMenu = (e: MouseEvent) => {
             if (!dropdown.contains(e.target as Node)) {
-                menu.setCssStyles({ display: 'none' });
+                applyStaticStyleClasses(menu, [{ property: "display", className: "sl-generated-style-display-none" }]);
             }
         };
         button.addEventListener('click', () => {
@@ -203,10 +205,10 @@ export class InfoPanelComponent {
             container: field,
             value: scene.pov || '',
             getSuggestions: () => this.getCharacterNames(),
-            onChange: async (val) => {
+            onChange:  (val) => runAsyncCallback(async () => {
                 await this.sceneManager.updateScene(scene.filePath, { pov: val });
                 scene.pov = val;
-            },
+            }),
             placeholder: 'Search characters…',
         });
     }
@@ -219,21 +221,22 @@ export class InfoPanelComponent {
             container: field,
             values: parseSceneLocations(scene.location),
             getSuggestions: () => this.getLocationNames(),
-            onChange: async (values) => {
+            onChange:  (values) => runAsyncCallback(async () => {
                 const value = values.join(', ');
                 await this.sceneManager.updateScene(scene.filePath, { location: value || undefined });
                 scene.location = value || undefined;
-            },
+            }),
             placeholder: 'Search locations…',
         });
     }
 
     private renderWordCountRow(scene: Scene): void {
         const row = this.container.createDiv('sl-info-row');
-        row.createSpan({ cls: 'sl-info-label', text: 'Words' });
+        const useChars = this.plugin.settings.countUnit === 'chars';
+        row.createSpan({ cls: 'sl-info-label', text: useChars ? 'Characters' : 'Words' });
         const value = row.createSpan({ cls: 'sl-info-value' });
-        const current = scene.wordcount ?? 0;
-        const target = scene.target_wordcount;
+        const current = useChars ? scene.charcount ?? 0 : scene.wordcount ?? 0;
+        const target = useChars ? scene.target_charcount : scene.target_wordcount;
         value.setText(target ? `${current} / ${target}` : `${current}`);
     }
 
@@ -246,11 +249,11 @@ export class InfoPanelComponent {
             attr: { placeholder: 'Brief scene synopsis…' },
         });
         textarea.value = scene.synopsis || '';
-        textarea.addEventListener('change', async () => {
+        textarea.addEventListener('change',  () => runAsyncCallback(async () => {
             const val = textarea.value.trim();
             await this.sceneManager.updateScene(scene.filePath, { synopsis: val || undefined });
             scene.synopsis = val || undefined;
-        });
+        }));
     }
 
     private renderNotes(scene: Scene): void {
@@ -418,7 +421,7 @@ export class InfoPanelComponent {
         // Interactive checkboxes
         previewEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
             const checkbox = cb as HTMLInputElement;
-            checkbox.addEventListener('click', async (e) => {
+            checkbox.addEventListener('click',  (e) => runAsyncCallback(async () => {
                 e.preventDefault();
                 e.stopPropagation();
                 const checked = checkbox.checked;
@@ -444,7 +447,7 @@ export class InfoPanelComponent {
                     await this.sceneManager.writeSceneNotes(scene, newNotes ? `${newNotes}\n` : '');
                     this.renderNotesLive(container, scene);
                 }
-            });
+            }));
         });
     }
 
@@ -463,14 +466,14 @@ export class InfoPanelComponent {
         window.requestAnimationFrame(() => textarea.focus());
 
         // Save on blur → return to live preview
-        textarea.addEventListener('blur', async () => {
+        textarea.addEventListener('blur',  () => runAsyncCallback(async () => {
             const val = textarea.value;
             const trimmed = val.trim();
             await this.sceneManager.updateScene(scene.filePath, { notes: trimmed || undefined });
             scene.notes = trimmed || undefined;
             await this.sceneManager.writeSceneNotes(scene, trimmed ? `${trimmed}\n` : '');
             this.renderNotesLive(container, scene);
-        });
+        }));
 
         // Escape to finish editing
         textarea.addEventListener('keydown', (e) => {
@@ -515,4 +518,4 @@ export class InfoPanelComponent {
         );
     }
 }
-/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises -- end file-wide suppression for Obsidian DOM and event APIs */
+/* eslint-enable @typescript-eslint/no-floating-promises -- end file-wide suppression for Obsidian DOM and event APIs */

@@ -10,7 +10,7 @@
 // scene title, case-sensitive, no further normalization.
 
 import type { Scene } from '../models/Scene';
-import { getVolumeForAct, type VolumeDef } from './volumes';
+import { volumeForAct, type VolumeDef } from './volumeBands';
 
 export interface OpenSetup {
     setup: Scene;
@@ -49,7 +49,7 @@ export function computeOpenSetups(volumes: VolumeDef[], scenes: Scene[]): Volume
     const sceneByPath = new Map(scenes.map(s => [s.filePath, s]));
     const idxOf = (s: Scene | undefined): number | undefined => {
         if (!s) return undefined;
-        const v = getVolumeForAct(volumes, s.act);
+        const v = volumeForAct(volumes, s.act);
         return v ? volIndex.get(v.id) : undefined;
     };
 

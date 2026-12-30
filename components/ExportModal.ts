@@ -1,11 +1,11 @@
-/* eslint-disable @typescript-eslint/no-misused-promises -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
+ 
 import { Modal, Setting, Notice, DropdownComponent, ToggleComponent } from 'obsidian';
 import { ExportService, ExportFormat, ExportRange, ExportScope } from '../services/ExportService';
-import { getProjectVolumes, volumeExportRange } from '../utils/volumes';
-import { getScopedVolume } from '../utils/volumeScope'; // fork: volume preselect
-import { volumeExportTitle } from '../utils/exportFork'; // fork: volume file name
 import { CodexExportService, type CodexExportSelection } from '../services/CodexExportService';
 import type SceneCardsPlugin from '../main';
+import { projectVolumes } from '../utils/volumeBands'; // fork: volume choice
+import { scopedVolume } from '../utils/volumeScopeExtras'; // fork
+import { runAsyncCallback } from '../utils/asyncCallback';
 
 type ExportContent = ExportScope | 'scenes' | 'chapters' | 'codex';
 
@@ -22,7 +22,7 @@ export class ExportModal extends Modal {
     private exportScope: ExportScope = 'manuscript';
     private exportContent: ExportContent = 'manuscript';
     private exportRangeText = '';
-    /** Fork: export only one volume (act group); '' = all */
+    /** Fork: export only this volume; '' = all volumes */
     private exportVolumeId = '';
 
     // Per-export options (issues #85 / #87)
@@ -30,7 +30,6 @@ export class ExportModal extends Modal {
     private numberScenesOnExport = false;
     private includeCorkboardNotes = false;
     private includeInactiveScenes = false;
-    /** Fork: Arc Points are exported unless switched off (not persisted, like the other toggles) */
     private includeArcPoints = true;
     private sceneSeparatorType: 'blank' | 'asterisks' | 'custom' = 'blank';
     private sceneSeparatorCustom = '';
@@ -71,8 +70,8 @@ export class ExportModal extends Modal {
             contentEl.createEl('p', { text: 'No active project. Open a project first.' });
             return;
         }
-        // fork: preselect the volume chosen in the views (shared volume scope)
-        this.exportVolumeId = getScopedVolume(this.app, project.filePath)?.id ?? '';
+
+        this.exportVolumeId = scopedVolume(this.app, project)?.id ?? ''; // fork: preselect the volume chosen in the views
 
         contentEl.createEl('p', {
             text: `Project: ${project.title}`,
@@ -154,8 +153,7 @@ export class ExportModal extends Modal {
                 });
             });
 
-        // fork: Volume choice sits with Content/Format, above the buttons
-        const volumeOptions = contentEl.createDiv({ cls: 'sl-km-export-volume' });
+        const volumeOptions = contentEl.createDiv({ cls: 'sl-km-export-volume' }); // fork: with Content/Format, above the buttons
 
         // Actions
         const actions = contentEl.createDiv({ cls: 'storyline-export-actions' });
@@ -166,7 +164,7 @@ export class ExportModal extends Modal {
 
         renderManuscriptOptions = () => {
             manuscriptOptions.empty();
-            volumeOptions.empty(); // fork: no volume choice for the Codex export
+            volumeOptions.empty(); // fork
 
             if (this.exportContent === 'codex') {
                 new Setting(manuscriptOptions)
@@ -201,9 +199,9 @@ export class ExportModal extends Modal {
                         .onChange(v => { this.exportRangeText = v; }));
             }
 
-            // Volume selection (fork) — only when the project defines `volumes:`
-            const volumes = getProjectVolumes(this.app, this.plugin.sceneManager.activeProject?.filePath);
-            if (volumes.length > 0 && this.exportContent !== 'scenes' && this.exportContent !== 'chapters') {
+            // fork: volume choice (not for the Codex export); hidden without volumes
+            const volumes = projectVolumes(project);
+            if (volumes.length > 0) {
                 new Setting(volumeOptions)
                     .setName('Volume')
                     .setDesc('Export a single volume (its acts) or the whole project.')
@@ -223,10 +221,9 @@ export class ExportModal extends Modal {
                     t.onChange(v => { this.includeInactiveScenes = v; });
                 });
 
-            // fork: Arc Points are planning notes; all formats and contents
             new Setting(manuscriptOptions)
                 .setName('Include arc points')
-                .setDesc('Include scenes marked as arc point (plotline stages). On by default.')
+                .setDesc('Include planning scenes marked as arc points. On by default.')
                 .addToggle(t => {
                     t.setValue(this.includeArcPoints);
                     t.onChange(v => { this.includeArcPoints = v; });
@@ -311,14 +308,11 @@ export class ExportModal extends Modal {
 
         const exportBtn = actions.createEl('button', { text: 'Export', cls: 'mod-cta' });
         exportBtn.setAttr('type', 'button');
-        exportBtn.addEventListener('click', async () => {
-            const volumes = getProjectVolumes(this.app, this.plugin.sceneManager.activeProject?.filePath); // fork: volumes for range and file name
-            const exportRange = this.exportContent === 'codex'
-                ? undefined
-                : this.exportContent === 'scenes' || this.exportContent === 'chapters'
-                    ? this.parseExportRange(this.exportRangeText)
-                    : volumeExportRange(volumes, this.exportVolumeId); // fork: volume act range
-            if ((this.exportContent === 'scenes' || this.exportContent === 'chapters') && !exportRange) {
+        exportBtn.addEventListener('click', () => runAsyncCallback(async () => {
+            const exportRange = this.exportContent !== 'codex' && (this.exportContent === 'scenes' || this.exportContent === 'chapters')
+                ? this.parseExportRange(this.exportRangeText)
+                : undefined;
+            if (this.exportContent !== 'codex' && (this.exportContent === 'scenes' || this.exportContent === 'chapters') && !exportRange) {
                 const valueLabel = this.exportContent === 'scenes' ? 'scene' : 'chapter';
                 new Notice(`Enter ${valueLabel} numbers like 1-4, 6, 8.`);
                 return;
@@ -338,9 +332,8 @@ export class ExportModal extends Modal {
                         numberScenesOnExport: this.numberScenesOnExport,
                         includeCorkboardNotes: this.includeCorkboardNotes,
                         includeInactiveScenes: this.includeInactiveScenes,
-                        includeArcPoints: this.includeArcPoints, // fork: Include arc points
-                        // fork: volume title in the file name (only when the volume's act range is used)
-                        volumeTitle: exportRange?.field === 'act' ? volumeExportTitle(volumes, this.exportVolumeId) : undefined,
+                        includeArcPoints: this.includeArcPoints,
+                        volumeId: this.exportVolumeId, // fork
                     });
                     this.exportService.setSeparatorSettings(
                         this.sceneSeparatorType,
@@ -355,7 +348,7 @@ export class ExportModal extends Modal {
                 exportBtn.disabled = false;
                 exportBtn.textContent = 'Export';
             }
-        });
+        }));
 
         const cancelBtn = actions.createEl('button', { text: 'Cancel' });
         cancelBtn.setAttr('type', 'button');
@@ -393,4 +386,4 @@ export class ExportModal extends Modal {
         };
     }
 }
-/* eslint-enable @typescript-eslint/no-misused-promises -- end of file-wide suppression block opened at line 1 */
+ 

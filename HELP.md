@@ -12,6 +12,7 @@ StoryLine transforms your Obsidian vault into a full-featured book planning and 
 - [Getting Started](#getting-started)
 - [Views](#views)
   - [Board View](#board-view)
+    - [Volumes](#volumes)
   - [Corkboard Mode](#corkboard-mode)
   - [Plotgrid View](#plotgrid-view)
   - [Timeline View](#timeline-view)
@@ -164,6 +165,14 @@ The main workspace — a Kanban-style board that displays your scenes as cards.
 - **Act labels** — custom labels on act dividers (e.g., beat names); inline-editable.
 - **Chapter labels** — give chapters project-level display names without changing the chapter number stored on scenes. Right-click a chapter column header to rename its label; the name is shown in chapter columns and other chapter headings, including manuscript exports.
 
+#### Volumes
+
+Volumes group numbered acts within a book. From the Board or Timeline, open **Manage story structure** and choose **Manage volumes**.
+
+- Give each volume a title and assign acts by number or range, such as `1-3, 5`. An act can belong to only one volume. Prologue and Epilogue cannot be assigned.
+- Optionally set a word goal and deadline for each volume. These are separate from the book's goals.
+- Choose **All volumes** or a specific volume from the toolbar selector to filter the Board, Plot Grid, Timeline, Plotlines, Manuscript, Statistics, and exports. Unassigned scenes, Prologue, and Epilogue remain visible in scene views; Statistics counts only scenes assigned to the selected volume.
+
 ### Scene Filename Synchronization
 
 Run the Command Palette command **Synchronize scene filenames from metadata** when a project is active. StoryLine shows a preview of every proposed filename before applying the changes. The command uses each scene's current act and sequence metadata, handles filename swaps safely, and does not change scene frontmatter or body content.
@@ -216,9 +225,13 @@ Visualize your scenes on a chronological timeline.
 - Supports multiple timelines for complex narratives.
 - Add acts and chapters from the toolbar.
 - **Chapter dividers** — dividers appear when the chapter changes. Right-click one to set or clear its project-level display label; scene chapter values and sorting remain unchanged.
+- **Arc Point filter** — show all scenes, regular scenes only, or Arc Points only. The selection is remembered.
+- **Off-page lanes** — when grouped by plotline, off-page lanes follow on-page lanes and use a distinct tint.
 - **Order Toggle** — switch between **Reading Order** (scene sequence) and **Chronological Order** (in-story timeline). See [Reading Order vs Chronological Order](#reading-order-vs-chronological-order).
 - **Dual-order badges** — each scene card shows both its reading-order number and chronological-order number.
 - **Beat Sheet Templates** — apply a story structure template from the Structure modal.
+- **Plotline color accents** — optional plotline stripes on scene cards; configure transfer targets under **Settings → Plotline Color Scheme**.
+- **Manage story structure** — open the collapsible Acts, Chapters, and Templates sections from the command palette or the structure button.
 - **Act labels** — custom beat/act labels are displayed on timeline dividers and are inline-editable.
 - **Swimlane mode** — see [Timeline Swimlanes](#timeline-swimlanes).
 - **Multi-select** — ctrl/cmd-click to select multiple scenes. Right-click a selected scene for bulk actions.
@@ -237,15 +250,17 @@ Track your story's plotlines (tags) across the narrative. Two view modes are ava
 - **Hover details** show title, subtitle, synopsis, Arc Point status, plotlines, and story date/time when available.
 - **Drag to pan** — click and drag the map to navigate large stories.
 - **Per-tag color picker** — click the palette icon next to any plotline header to assign a custom color. Right-click a header for "Change color" / "Reset color".
+- **On-page / Off-page zones** — mark a plotline Off page from its context menu. Off-page lines are grouped after on-page lines in the list and Subway views.
 
 #### List View
 - Each plotline (tag) gets its own row showing which scenes it appears in.
 - Quickly see which plotlines are active, dormant, or unresolved.
 
 #### Common Features
-- **Rename** or **delete** plotlines across all scenes at once.
+- **Rename** or **delete** plotlines across all scenes at once. Confirmation previews count the full project, including inactive scenes and corkboard notes; renaming onto an existing tag merges tags without duplicates and preserves destination metadata when present.
 - **Descriptions / notes** *(new in 1.10.51)* — click the **file-text** icon on a plotline header to add a short note reminding you what the plotline is supposed to do. The description is shown under the plotline header in list view, and is carried over when you rename the plotline. Useful for tracking open threads ("the mage in the tower") without resorting to a full plotline for every small detail.
 - **Thread ends at** — choose the scene where a plotline resolves. Plot-hole checks ignore later appearances of that plotline while still checking for gaps between Acts up to its ending scene.
+- **Stable colors** — plotline colors stay consistent when lanes are filtered or hidden. Optional color accents are available in Plot Grid, Timeline, Inspector, and filter chips; Story Navigator accents are enabled by default.
 - Visualize plotline density and coverage.
 - Scenes default to **reading order** (chapter). Toggle to chronological order from the toolbar.
 
@@ -277,6 +292,7 @@ A dedicated character management system with rich profiles. Characters are acces
 
 #### Overview Grid
 - All characters displayed as **compact cards** with role badge, snippet, and completeness bar.
+- Character completion bars are hidden by default. Show them by turning off **Settings → General → Hide character completion bars**.
 - **Portrait images** — each card shows a circular portrait (64×64 px). Click the placeholder icon to add an image.
 - Cards are color-coded by role (protagonist, antagonist, supporting, minor, mentor, love interest).
 - **Unlinked characters** — characters mentioned in scenes but without a profile are listed separately with a one-click "Create" button.
@@ -301,7 +317,7 @@ A dedicated character management system with rich profiles. Characters are acces
 - **Image picker** — choose to import an image from your computer (saved into `<Project>/Images/`), pick an existing vault image, or remove the current image.
 - All fields show grey **placeholder text** that disappears when you type.
 - **Auto-save** — changes are saved automatically after a short delay (no manual save needed).
-- **Show in StoryLine** — when editing a character’s markdown file in a regular Obsidian tab, right-click and choose **Show in StoryLine** (or use the command palette) to jump back to the character’s detail panel. This also works for location and codex entry files.
+- **Show in StoryLine** — when editing a character’s markdown file in a regular Obsidian tab, right-click and choose **Show in StoryLine** or search for **Show entity details** in the command palette. This also works for location and codex entry files.
 - **Side panel** shows:
   - Scene count, word count, and POV scene count.
   - Intensity curve graph for scenes featuring this character.
@@ -381,31 +397,36 @@ These rules are applied by the Link Scanner when it scans scene bodies for plain
 
 ### Stats View
 
-A statistics dashboard organized into eight collapsible sections. Click any section header to expand or collapse it.
+A statistics dashboard organized into collapsible sections. Click any section header to expand or collapse it.
 Section defaults can be set to expanded, collapsed, or remembered so the dashboard reopens with the sections arranged to your preference.
 
-#### 1. Overview (open by default)
-- **Word count progress** — actual vs. project goal with a progress bar.
+#### 1. Project Overview (open by default)
+- **Project progress** — actual vs. the book or selected volume goal in the chosen Count unit. Word and character goals are separate; an unset character goal stays unset. Set a book/volume goal here or use Settings → Writing Goals for the global defaults.
 - **Sticky note exclusion** — corkboard sticky notes are excluded from scene totals, word/character totals, progress calculations, and Stats breakdowns.
 - **Estimated reading time** — calculated from total words.
-- **Pace projection** — words per day needed to hit your goal, with an estimated completion date.
+- **Pace projection** — words or characters per day needed to hit your selected goal, with an estimated completion date.
+
+#### Series overview (series books)
+- Appears when the active book belongs to a series. See combined series totals and each book's scenes, structure, status, and progress in the chosen Count unit.
+- Choose **Open book** on a row to switch to that book.
 
 #### 2. Writing Sprint (open by default)
 - **Session stats** — words written this session, duration, words per minute.
 - **Streak** — consecutive days with writing activity.
-- **Daily goal** — today's words vs. your daily target, with a progress bar.
-- **Progress rings** — three circular rings show progress toward your **Daily**, **Weekly** (Mon → today), and **Monthly** (day 1 → today) word goals. Each ring turns green when its goal is reached; the percentage label is uncapped, so you'll see "127%" if you blow past a target. Configure goals under Settings → Writing Goals.
+- **Daily goal** — today's words or characters vs. the matching target, with a progress bar when that goal is set.
+- **Progress rings** — rings show progress toward configured **Daily**, **Weekly** (Mon → today), and **Monthly** (day 1 → today) goals in the chosen Count unit. Character goals are optional and blank by default; changing units never converts word goals. Configure goals under Settings → Writing Goals.
 - **7-day sparkline** — miniature bar chart showing your last seven days of writing.
 
 #### 3. Writing History (collapsible)
-- **Daily bar chart** — words written per day, with a range selector: 7d, 30d, 90d, or All.
+- **Daily bar chart** — words or characters written per day, with a range selector: 7d, 30d, 90d, or All.
 - **Calendar heatmap** — switch from the trend chart to a year-at-a-glance calendar of daily writing activity. Month and weekday labels follow your operating system's language, and leap days are included.
-- Hover a bar or calendar day to see the date and word count.
+- Hover a bar or calendar day to see the date and count in the selected unit.
 
 #### 4. Progress Breakdown (collapsible)
 - **By status** — word counts for each status stage (idea → final).
 - **By chapter** — word count per chapter, with outlier highlighting for unusually short or long chapters.
-- **Chapter word goals** — set a word target for each numbered chapter and track actual words against it. Goals stay with their chapters when chapters are renumbered.
+- **Chapter goals** — set a separate word or character target for each numbered chapter. Stats compares the target with actuals in the selected Count unit; goals stay with their chapters when chapters are renumbered.
+- Arc Point exclusion applies to both chapter progress bars and goal totals; Arc Point scenes remain included in scene counts.
 - **Act balance** — stacked bars showing how evenly your acts are distributed.
 
 #### 5. Characters & World (collapsed by default)
@@ -444,7 +465,9 @@ Section defaults can be set to expanded, collapsed, or remembered so the dashboa
 
 #### 8. Warnings (open by default)
 - **Plot hole detection** — automated warnings grouped by category (see [Plot Hole Detection](#plot-hole-detection)).
-- **Arc Points switch** — shown only when the project has Arc Points. "Hidden" leaves Arc Points out of the warnings, useful when they are planned beats rather than written scenes; links to them still count for Setup/Payoff.
+- **Off page coverage** — track Arc Point stages on off-page plotlines and whether each stage is linked to a realizing scene with `realizedBy`.
+- **Arc Point warnings** — **Settings → Scene Cards → Exclude arc points from plot warnings** is on by default and is independent of word-count exclusion.
+
 
 ### Navigator View
 
@@ -494,13 +517,14 @@ A standalone sidebar panel that shows the full Inspector for the currently activ
 
 - **Info tab** *(since 1.10.14)* — a lightweight planning panel showing synopsis, status, POV, location, word count and notes at a glance. Use it when you want a quick overview without scrolling through the full Inspector.
 - **Auto-update** — follows the active editor file. Switch between scene files and the sidebar updates instantly.
+- **Scene selection** — when **Settings → General → Show scene details in right sidebar** is enabled, selecting scenes opens the sidebar. After you close it, scene selection leaves it closed; reopen it from Navigator or the command palette.
 - **Full Inspector** — all the same fields and editing capabilities as the main Inspector panel.
 - **Refresh on save** — when you modify a scene file in the editor, the sidebar refreshes to reflect changes (with a short delay to avoid conflicts).
 - **Non-intrusive** — lives in the right sidebar and doesn’t interfere with your main views.
 
 ### Research Sidebar
 
-A right-sidebar panel for collecting and browsing research material alongside your writing. Research posts are stored as Markdown files in the `Research/` folder inside your project.
+A right-sidebar panel for collecting and browsing research material alongside your writing. Research posts are Markdown files in a `Research/` folder. Standalone projects use their own project folder; books in a series share the series-level `Research/` folder, alongside (not inside) the shared `Codex/`. New series research is stored there so every book in that series can see it. Existing book-local and legacy `Codex/Research/` folders remain searchable for compatibility.
 
 #### Post Types
 
@@ -570,7 +594,7 @@ These exclusions apply to scene cards, the inspector, the Writing Tracker, and e
 
 **Manual paragraph indentation** — The formatting toolbar and command palette provide **Indent First Line**, **No First-Line Indent**, and **Insert Inline Spacer**. The source markers are `{s:i}` (indent), `{s:n}` (no indent), and `{s:t}` (insert an inline spacer). At a prose paragraph's logical start, `Tab` writes `{s:i}`; at an interior caret it writes `{s:t}`. `Shift+Tab` cycles through indent, automatic, and no-indent states. To start code, insert a fenced code block with three backticks or use Obsidian's **Insert code block** command; Tab inside the code block retains Obsidian's native code indentation. Obsidian also retains native indentation in lists. These markers render in the editor and Reading view, are excluded from counts, and are interpreted in DOCX/HTML/PDF exports. Without a marker-aware renderer, they appear as literal Markdown text. Existing leading tabs are ambiguous with code and are not converted automatically. The width settings use Scribe-compatible keys: `tabIndent`, `inlineWidthMatchesTabIndent`, and `inlineIndentWidth`. Width preferences are local to each app; the Markdown markers do not carry a width, so set the same values in both apps for matching display.
 
-**Count unit: words or characters** *(since 1.10.31)* — A **Count unit for scene lengths** dropdown under **Settings → Scene Cards** lets you choose whether scene cards, the Timeline, and the Inspector show scene length in **Words** (default) or **Characters**. The character count is stored in a new `charcount` frontmatter field and applies the same exclusions as the word count. Handy for prose writers who track length in characters (e.g. Russian, Chinese, Japanese).
+**Count unit: words or characters** *(since 1.10.31)* — A **Count unit for scene lengths** dropdown under **Settings → Scene Cards** lets you choose whether scene cards, the Timeline, and the Inspector show scene length in **Words** (default) or **Characters**. Scene targets, chapter goals, project/volume goals, and daily/weekly/monthly goals use separate word and character values. Character targets are stored as `target_charcount`; they are not estimated from or converted from word targets. Character writing history is tracked separately so changing units does not mix history. The `charcount` actual uses the same exclusions as the word count. Handy for prose writers who track length in characters (e.g. Russian, Chinese, Japanese).
 
 **Default scene frontmatter** *(since 1.9.6)* — Universal Field Templates have an optional **Default value** that is auto-applied to newly created scenes (multi-select fields accept comma-separated defaults). In addition, **Settings → Default scene frontmatter** accepts a free-form YAML block whose keys are merged into every newly created scene's frontmatter. StoryLine-owned keys (`type`, `title`, `act`, `chapter`, `sequence`, `status`, `wordcount`, …) always win on conflict, so the default snippet can never overwrite the engine's own metadata.
 
@@ -824,7 +848,7 @@ Apply proven story structure templates to quickly scaffold your acts:
 4. **Custom Structure** — use the Custom Structure builder at the bottom of the modal to define your own number of acts, chapters per act, and scenes per chapter.
 5. **Save a custom beat sheet** — enter a Template name in the Custom Structure builder and click **Save as beat sheet**. The saved template appears in the Saved custom beat sheets section and is available from any project.
 6. **Apply or delete saved templates** from the Saved custom beat sheets section. Applying uses the same merge behavior as built-in templates and can optionally create placeholder scenes.
-7. **Act labels** appear on column headers (Board View) and timeline dividers (Timeline View).
+7. **Act labels** appear on Board column headers, Timeline dividers, Navigator act groups, and Plotlines groups, Subway dividers, and ending-scene choices. The numeric act values remain unchanged.
 8. **Edit labels inline** by clicking the label text on any act divider.
 9. To **add chapters**, use the "Add chapters" section in the same modal. Enter a range (e.g. "1-10") and click Add.
 10. **Seeing chapters**: After adding chapters, switch to Board View → **Kanban** mode → set "Group by" to **Chapter**. Chapters will appear as columns.
@@ -887,7 +911,7 @@ Both the Board and StoryLine views have an **All / Scenes / Arc Points** toggle 
 - **Scenes** — show only regular scenes (no Arc Points).
 - **Arc Points** — show only Arc Points.
 
-Arc Points are included in word counts, stats, and exports just like any other scene. If you prefer to exclude Arc Point scenes from aggregate word counts (Stats view, Manuscript footer), enable **Settings → Scene Cards → Exclude Arc Points from word count**. This is on by default. Individual scene cards still show their own word count regardless of this setting.
+Arc Points are included in exports by default. In the Export dialog, turn off **Include arc points** to omit them from any non-Codex export format. If you prefer to exclude Arc Point scenes from aggregate word counts (Stats view, Manuscript footer), enable **Settings → Scene Cards → Exclude Arc Points from word count**. This is on by default. Statistics plot warnings have a separate **Exclude arc points from plot warnings** setting, also on by default. Individual scene cards still show their own word count regardless of these settings.
 
 ---
 
@@ -1045,6 +1069,8 @@ Override individual tag colors without changing the whole scheme:
 - **From Settings** — in the Color Coding section, each tag appears as a compact chip with a color swatch. Click the swatch to pick a custom color; click the × to reset.
 
 Overrides persist across sessions and take priority over the active scheme.
+
+Under **Settings → Plotline Color Scheme → Transfer plotline colors to**, enable accents independently for Plot Grid, Timeline, Inspector, or filter chips. Story Navigator accents are enabled by default. These display preferences do not change plotline tags or scene metadata.
 
 All color coding is **theme-aware** — colors automatically adapt to your current Obsidian theme (dark or light mode).
 
@@ -1849,10 +1875,12 @@ By default, StoryLine only scans files inside your project's folder structure (S
 | `Ctrl+Shift+7` | Switch to Locations view |
 | `Ctrl+Shift+N` | Quick-add a new scene |
 | `Ctrl+Shift+E` | Export project |
+| `Ctrl+B` / `Cmd+B` | Toggle bold in Manuscript editors |
+| `Ctrl+I` / `Cmd+I` | Toggle italic in Manuscript editors |
 | `Ctrl+Z` | Undo last scene change |
 | `Ctrl+Shift+Z` | Redo last scene change |
 
-All shortcuts can be customized in Obsidian's **Settings → Hotkeys**.
+StoryLine command shortcuts can be customized in Obsidian's **Settings → Hotkeys**. The bold and italic shortcuts work inside Manuscript editors.
 
 ---
 
@@ -1871,12 +1899,18 @@ Open **Settings → StoryLine** to configure:
 | Weekly Word Goal | Weekly writing target (Mon → today) | `7000` |
 | Monthly Word Goal | Monthly writing target (day 1 → today) | `30000` |
 | Project Word Goal | Word count goal for the whole project | `80000` |
+| Daily Character Goal | Optional daily character target | Unset |
+| Weekly Character Goal | Optional weekly character target | Unset |
+| Monthly Character Goal | Optional monthly character target | Unset |
+| Project Character Goal | Optional character target for the whole project | Unset |
 | Custom Location Types | User-defined types (Planet, Star System, Galaxy, …) for the Location Type dropdown | — |
 | Default View | Which view opens first | `Board` |
 | Color Coding | Card color mode (status / POV / emotion / act / tag) | `status` |
 | Color Scheme | Choose from 16 palettes (Catppuccin + Moods) or custom | `mocha` |
 | Tag Color Overrides | Per-tag color overrides shown as compact chips | — |
 | Show Word Counts | Display word counts on cards | On |
+| Show Scene Details in Right Sidebar | Open scene details when selecting a scene; manually closing the sidebar prevents automatic reopening | On |
+| Hide Character Completion Bars | Hide completion indicators on character overview cards | On |
 | Tab Indent | Width used by `{s:i}` paragraphs; Small (1em), Medium (1.5em), Large (2em), Extra-large (3em), Half inch, or Custom (px) | `1.5em` |
 | Match Inline Spacer Width to Tab Indent | Use `tabIndent` for `{s:t}` markers | On |
 | Inline Spacer Width | Width used by `{s:t}` when not matched; same presets and Custom (px) option as Tab Indent | `1.5em` |
@@ -1927,7 +1961,7 @@ Series Mode lets you group multiple book projects into a **series** with a share
 2. **From Settings:** Go to **Settings → Project Management** and click **Create Series…**.
    *Or from the command palette:* **Create Series from Current Project**.
 3. Enter a series name.
-4. StoryLine creates a series folder, moves your book into it, migrates the Codex to the series level, and writes a `series.json` manifest.
+4. StoryLine creates a series folder, moves your book into it, migrates the Codex to the series level, writes a `series.json` manifest, and creates a series-level `Research/` folder shared by all books.
 
 ### Adding a Book to an Existing Series
 1. Open the project you want to add.
@@ -1954,8 +1988,12 @@ Open the **Series Management Modal** from **Settings → Project Management → 
 - Remove books from the series (moves the book out of the series folder; the book is kept as a standalone project).
 - **Delete a book permanently** (**trash** icon) — trashes the book's folder and removes it from the series. A type-to-confirm warning modal is shown first.
 
+Open **Stats** from the view switcher while a series book is active. The **Series overview** section appears below **Project Overview** and shows combined totals followed by each book's scenes, structure, status, and word-goal progress. Choose **Open book** on a row to switch to that book.
+
 ### How It Works
 - When a project has a `seriesId` in its frontmatter, all Codex paths (Characters, Locations, custom categories) resolve to the **series-level** Codex folder instead of the book-local one.
+- Research remains separate from Codex. Every book in a series reads and creates research posts in the series-level `Research/` folder; standalone projects use their own `Research/` folder.
+- Codex category definitions and enabled categories are shared for a series. Older member-book category settings are recovered if the series has not yet saved its shared category file.
 - All existing views — Characters, Locations, Codex Hub, Relationship Map, Story Graph, Link Scanner — work transparently with the shared Codex.
 - The project selector toolbar shows a **series badge** (library icon + series name) when the active project belongs to a series.
 - **Settings → Project Management** provides buttons for Rename book, Create series, and Manage series — everything is accessible without the command palette.
@@ -2002,14 +2040,21 @@ StoryLine/
       Characters/
       Locations/
       [Custom]/
-    Book One.md
+    Research/                ← Shared research posts; separate from Codex
+    System/
+      codex-categories.json  ← Shared category definitions and enabled IDs
     Book One/
+      Book One.md
       Scenes/
       System/
-    Book Two.md
+      Research/              ← Legacy/member-local Research remains readable
+      Codex/                 ← Optional book-only entities
     Book Two/
+      Book Two.md
       Scenes/
       System/
+      Research/              ← Legacy/member-local Research remains readable
+      Codex/                 ← Optional book-only entities
 ```
 
 > **Rule:** A solo book has a local Codex. A series book uses the series Codex by default. From v1.9.5, series books may additionally keep book-only entities in their per-project `Codex/Characters` and `Codex/Locations` folders — use the right-click **Promote / Demote** actions to move entities between scopes.

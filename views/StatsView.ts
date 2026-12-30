@@ -1,23 +1,21 @@
 /* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unused-vars, no-useless-escape -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 import { SceneManager } from '../services/SceneManager';
-import { renderVolumeStatsSection } from '../components/VolumeStatsSection';
-import { getProjectVolumes } from '../utils/volumes';
-import { openStructureDialog } from '../services/ForkCommands';
-import { getScopedVolume, getVolumeScope, renderVolumeScopeSelect, scopeActs, volumeScopePredicate } from '../utils/volumeScope'; // fork: shared volume scope
-import { adjustOffPageWarnings, computeOffPageCoverage, offPageCardValue, renderOffPageCoverage, type OffPageLineCoverage } from '../components/OffPageStatsSection';
-import { getOffPageLines } from '../utils/pageZones';
-import { getStatsScope, scopedDeadline, scopedWordGoal, statsHeading, validateForScope, withLinkPartners } from '../utils/volumeStatsScope';
 import { renderViewSwitcher } from '../components/ViewSwitcher';
 import { attachTooltip } from '../components/Tooltip';
 import * as obsidian from 'obsidian';
 import type SceneCardsPlugin from '../main';
 import { buildDeadlinePlan, type WritingTracker } from '../services/WritingTracker';
+import { adjustOffPageWarnings, computeOffPageCoverage, offPageCardValue, renderOffPageCoverage, type OffPageLineCoverage } from '../components/OffPageStatsSection';
 
 import { STATS_VIEW_TYPE } from '../constants';
 import { applyMobileClass } from '../components/MobileAdapter';
 import { isSectionCollapsed, rememberSectionState } from '../settings';
 import { ItemView, WorkspaceLeaf } from 'obsidian';
+import { ItemView, TFile, WorkspaceLeaf } from 'obsidian';
+import { BOARD_VIEW_TYPE } from '../constants';
 import { Scene, getStatusOrder, resolveStatusCfg } from '../models/Scene';
+import type { StoryLineProject } from '../models/StoryLineProject';
+import type { SeriesBookSummary } from '../services/SeriesManager';
 import { getActDisplayLabel, getChapterDisplayLabel } from '../utils/actChapter';
 import { PlotWarning, Validator } from '../services/Validator';
 import {
@@ -36,6 +34,14 @@ import {
     getQuotePair,
     type StoryLineLocale,
 } from '../utils/locale';
+import { applyStaticStyleClasses } from '../utils/staticStyles';
+import { filterScenesByVolume, getScopedVolume } from '../utils/volumeScope';
+import { renderVolumeStatsSection } from '../components/VolumeStatsSection'; // fork
+import { openVolumesEditor } from '../components/VolumesEditor'; // fork
+import { projectVolumes } from '../utils/volumeBands'; // fork
+import { scopeActs, scopedVolume } from '../utils/volumeScopeExtras'; // fork
+import { latestVolumeDeadline, statsHeading, totalVolumeGoal, validateForScope, withLinkPartners } from '../utils/volumeStatsScope'; // fork
+import { aggregateChapterBarCounts, aggregateChapterGoalCounts } from '../utils/chapterWordCounts';
 
 /**
  * Statistics Dashboard View
@@ -48,6 +54,7 @@ export class StatsView extends ItemView {
     private echoCache: { echoes: EchoCluster[]; perScene: SceneEchoReport[] } | null = null;
     private sprintTimerId: number | null = null;
     private sectionStateOverrides = new Map<string, boolean>();
+    private offPageCoverage: OffPageLineCoverage[] = [];
 
     constructor(leaf: WorkspaceLeaf, plugin: SceneCardsPlugin, sceneManager: SceneManager) {
         super(leaf);
@@ -67,11 +74,6 @@ export class StatsView extends ItemView {
     getIcon(): string {
         return 'bar-chart-2';
     }
-
-    /** fork: coverage of off page lines for the current render */
-    private kmOffPage: OffPageLineCoverage[] = [];
-    /** fork: volume scope of the current render (one rule for every section) */
-    private kmInScope: (scene: Scene) => boolean = () => true;
 
     async onOpen(): Promise<void> {
         this.plugin.storyLeaf = this.leaf;
@@ -102,171 +104,140 @@ export class StatsView extends ItemView {
         titleRow.createEl('h3', { cls: 'story-line-view-title', text: 'StoryLine' });
 
         renderViewSwitcher(toolbar, STATS_VIEW_TYPE, this.plugin, this.leaf);
-        renderVolumeScopeSelect(toolbar.createDiv('story-line-toolbar-controls'), this.plugin); // fork: shared volume scope
 
         const content = container.createDiv('story-line-stats-content');
         const redesigned = this.plugin.settings.statsViewMode !== 'original';
         content.toggleClass('sl-stats-redesigned', redesigned);
         content.toggleClass('sl-stats', redesigned);
-        const kmScope = getStatsScope(this.app, this.sceneManager.activeProject?.filePath); // fork: volume scope
-        if (redesigned) {
-            content.createEl('h2', {
-                cls: 'sl-stats__heading sl-stats-redesigned__heading',
-                text: statsHeading(kmScope), // fork: volume scope
+        const projectScenes = filterScenesByVolume(
+            this.app,
+            this.sceneManager.activeProject,
+            this.sceneManager.getAllScenes(),
+            false,
+        );
+        const stats = this.sceneManager.queryService.getStatistics(
+            this.plugin.settings.excludeArcAnchorFromWordcount ?? true,
+            projectScenes,
+        );
+        const allScenes = projectScenes.filter(scene => !scene.inactive && !scene.corkboardNote);
+        // fork: heading, per-volume table, project total and cross-volume links
+        const project = this.sceneManager.activeProject;
+        const excludeArcPoints = this.plugin.settings.excludeArcAnchorFromWordcount ?? true;
+        const volumes = projectVolumes(project);
+        const volume = scopedVolume(this.app, project);
+        const wholeProject = this.sceneManager.getAllScenes().filter(scene => !scene.inactive && !scene.corkboardNote);
+        if (redesigned || volumes.length > 0) {
+            content.createEl(redesigned ? 'h2' : 'h4', {
+                cls: redesigned ? 'sl-stats__heading sl-stats-redesigned__heading' : 'sl-km-stats-scope-heading',
+                text: statsHeading(volumes, volume),
             });
-        } else if (kmScope.volumes.length) { // fork: original layout also names the counted volume
-            content.createEl('h4', { cls: 'sl-km-stats-scope-heading', text: statsHeading(kmScope) });
         }
-        // fork: with a volume selected, all sections count only that volume (scoped scenes + stats)
-        const projectPath = this.sceneManager.activeProject?.filePath;
-        const projectScenes = this.sceneManager.getAllScenes()
-            .filter(scene => !scene.inactive && !scene.corkboardNote);
-        this.kmInScope = volumeScopePredicate(this.app, projectPath, false);
-        const allScenes = projectScenes.filter(this.kmInScope);
-        const isScoped = allScenes.length !== projectScenes.length;
-        const stats = this.sceneManager.queryService.getStatistics(this.plugin.settings.excludeArcAnchorFromWordcount ?? true,
-            isScoped ? allScenes : undefined);
+        const useCharacters = this.plugin.settings.countUnit === 'chars';
+        const projectDeadline = this.plugin.writingTracker.getProjectDeadline();
+        renderVolumeStatsSection(content, volumes, wholeProject, excludeArcPoints,
+            scene => { void this.app.workspace.openLinkText(scene.filePath, '', true); },
+            () => openVolumesEditor(this.plugin), volume?.id, {
+                app: this.app, useCharacters, includeWeekends: projectDeadline.includeWeekends,
+                projectDeadline: projectDeadline.deadline,
+                bookGoal: useCharacters ? project?.charGoal : project?.wordGoal,
+                globalGoal: useCharacters ? this.plugin.settings.projectCharacterGoal : this.plugin.settings.projectWordGoal,
+            });
         // Writing sessions are tracked per project: always feed them the project total
-        const projectTotalWords = isScoped
-            ? this.sceneManager.queryService.getStatistics(this.plugin.settings.excludeArcAnchorFromWordcount ?? true).totalWords
+        const projectTotalWords = volume
+            ? this.sceneManager.queryService.getStatistics(excludeArcPoints).totalWords
             : stats.totalWords;
         // Setup/payoff across volume borders: include linked scenes of other volumes
-        const linkScenes = withLinkPartners(allScenes, projectScenes);
-        // fork: off page lines - coverage of their stages (respects the volume selection)
-        this.kmOffPage = computeOffPageCoverage(this.app, getOffPageLines(this.app, projectPath), allScenes, projectScenes);
-        const openSceneFile = (scene: Scene) => { const f = this.app.vault.getFileByPath(scene.filePath); if (f) void this.app.workspace.getLeaf('tab').openFile(f); };
-
-        // Per-volume statistics and goals (fork) — only when `volumes:` is defined
-        renderVolumeStatsSection(content, getProjectVolumes(this.app, projectPath),
-            projectScenes, this.plugin.settings.excludeArcAnchorFromWordcount ?? true,
-            (scene) => { const f = this.app.vault.getFileByPath(scene.filePath); if (f) void this.app.workspace.getLeaf('tab').openFile(f); },
-            () => { void openStructureDialog(this.plugin, 'volumes'); },
-            getVolumeScope(this.app, projectPath),
-            { app: this.app, includeWeekends: this.plugin.writingTracker.getProjectDeadline().includeWeekends,
-                projectDeadline: this.plugin.writingTracker.getProjectDeadline().deadline, projectGoal: this.plugin.settings.projectWordGoal });
+        const linkScenes = withLinkPartners(allScenes, wholeProject);
+        this.offPageCoverage = computeOffPageCoverage(
+            this.app,
+            this.plugin.arcManager.getAll(),
+            allScenes,
+            this.sceneManager.getAllScenes(), // fork: a stage told in another volume is told
+        ).filter(line => line.scenes > 0 || line.stages.length > 0);
 
         if (redesigned) {
-            // Section order, icons, and default open states follow Scribe's
-            // redesigned Statistics view so both apps stay interchangeable.
             this.renderOverview(content, stats);
-            this.renderWritingSprint(content, projectTotalWords);
-
+            this.renderWritingSprint(content, projectTotalWords); // fork
             this.renderCollapsible(content, 'target', 'Progress Breakdown', true, body =>
                 this.renderProgressBreakdown(body, stats, allScenes));
 
-            if (this.kmOffPage.length) this.renderCollapsible(content, 'cloud', 'Off page coverage', true, body => // fork
-                renderOffPageCoverage(body, this.kmOffPage, openSceneFile));
+            if (this.offPageCoverage.length > 0) {
+                this.renderCollapsible(content, 'cloud', 'Off page coverage', true, body =>
+                    renderOffPageCoverage(body, this.offPageCoverage, scene => {
+                        void this.app.workspace.openLinkText(scene.filePath, '', true);
+                    }));
+            }
 
             this.renderCollapsible(content, 'calendar', 'Writing History', false, body =>
                 this.renderWritingHistory(body));
-
             this.renderCollapsible(content, 'history', 'Writing Trail', false, body =>
-                this.renderWritingTrail(body, allScenes, stats.totalWords, kmScope.volume ? 'Words in volume' : undefined)); // fork
-
+                this.renderWritingTrail(body, allScenes, stats.totalWords, volume ? 'Words in volume' : undefined));
             this.renderCollapsible(content, 'users', 'Characters & World', true, body =>
                 this.renderCharactersWorld(body, stats, allScenes));
-
             this.renderCollapsible(content, 'activity', 'Pacing & Tension', true, body =>
                 this.renderPacingTension(body, allScenes, false));
-
             this.renderCollapsible(content, 'activity', 'Pacing Coach', false, body =>
                 this.renderPacingCoach(body, allScenes));
-
             this.renderCollapsible(content, 'file-text', 'Prose Analysis', true, body =>
                 this.renderProseAnalysisPlaceholder(body, allScenes));
-
             this.renderCollapsible(content, 'message-square', 'Dialogue vs Narrative', true, body =>
                 this.renderDialogueRatio(body, allScenes));
-
             this.renderCollapsible(content, 'link-2', 'Setup & Payoff Map', false, body =>
                 this.renderSetupPayoffMap(body, linkScenes));
-
             this.renderCollapsible(content, 'search', 'Echo Finder', false, body =>
                 this.renderEchoFinderPlaceholder(body, allScenes));
-
             this.renderCollapsible(content, 'book-open', 'Folder Word Counts', false, body =>
                 this.renderFolderWordCounts(body, allScenes));
-
             this.renderCollapsible(content, 'alert-triangle', 'Warnings', false, body =>
                 this.renderWarnings(body, allScenes));
-
             this.renderCollapsible(content, 'book-open', 'Project Info', false, body =>
                 this.renderProjectInfo(body));
             return;
         }
 
-        // 1. Overview (always open)
         this.renderOverview(content, stats);
-
-        // 2. Writing Sprint (always open)
-        this.renderWritingSprint(content, projectTotalWords);
-
-        // 3. Writing History (collapsible, default open)
+        this.renderWritingSprint(content, projectTotalWords); // fork
         this.renderCollapsible(content, 'calendar', 'Writing History', true, body =>
             this.renderWritingHistory(body));
-
         this.renderCollapsible(content, 'footprints', 'Writing Trail', false, body =>
-            this.renderWritingTrail(body, allScenes, stats.totalWords, kmScope.volume ? 'Words in volume' : undefined)); // fork
-
-        // 4. Progress Breakdown (collapsible, default open)
+            this.renderWritingTrail(body, allScenes, stats.totalWords, volume ? 'Words in volume' : undefined));
         this.renderCollapsible(content, 'list-checks', 'Progress Breakdown', true, body =>
             this.renderProgressBreakdown(body, stats, allScenes));
 
-        if (this.kmOffPage.length) this.renderCollapsible(content, 'cloud', 'Off page coverage', true, body => // fork
-            renderOffPageCoverage(body, this.kmOffPage, openSceneFile));
+        if (this.offPageCoverage.length > 0) {
+            this.renderCollapsible(content, 'cloud', 'Off page coverage', true, body =>
+                renderOffPageCoverage(body, this.offPageCoverage, scene => {
+                    void this.app.workspace.openLinkText(scene.filePath, '', true);
+                }));
+        }
 
-        // 5. Characters & World (collapsible, default collapsed)
         this.renderCollapsible(content, 'users', 'Characters & World', false, body =>
             this.renderCharactersWorld(body, stats, allScenes));
-
-        // 5b. Setup & Payoff Map (collapsible, default collapsed)
         this.renderCollapsible(content, 'link', 'Setup & Payoff Map', false, body =>
             this.renderSetupPayoffMap(body, linkScenes));
-
-        // 6. Pacing & Tension (collapsible, default collapsed)
         this.renderCollapsible(content, 'activity', 'Pacing & Tension', false, body =>
             this.renderPacingTension(body, allScenes, true));
-
-        // 7. Prose Analysis (collapsible, default collapsed — lazy)
-        this.renderCollapsible(content, 'text', 'Prose Analysis', false, body =>
-            this.renderProseAnalysisPlaceholder(body, allScenes));
-
-        // 7b. Echo Finder (collapsible, default collapsed — lazy)
-        this.renderCollapsible(content, 'repeat', 'Echo Finder', false, body =>
-            this.renderEchoFinderPlaceholder(body, allScenes));
-
-        // 8. Warnings (collapsible, default collapsed)
         this.renderCollapsible(content, 'alert-triangle', 'Warnings', false, body =>
             this.renderWarnings(body, allScenes));
     }
 
-    /** True when the Statistics view renders in Scribe-compatible redesigned mode. */
     private get isRedesigned(): boolean {
         return this.plugin.settings.statsViewMode !== 'original';
     }
 
-    /**
-     * Scribe-compatible conic-gradient progress ring.
-     * Matches `Ring` in Scribe's StatsViewRedesigned component.
-     */
     private renderRing(
         parent: HTMLElement,
         label: string,
         value: number,
         color = 'var(--sl-accent)',
     ): void {
-        const pct = Math.max(0, Math.min(100, value));
         const ring = parent.createDiv('sl-stats-redesigned__ring');
-        ring.style.setProperty('--ring-value', `${pct}%`);
+        ring.style.setProperty('--ring-value', `${value}%`);
         ring.style.setProperty('--ring-color', color);
         ring.createSpan().createEl('strong', { text: `${Math.round(value)}%` });
         ring.createEl('small', { text: label });
     }
 
-    /**
-     * Scribe-compatible conic-gradient donut.
-     * Matches `Donut` in Scribe's StatsViewRedesigned component.
-     */
     private renderDonut(
         parent: HTMLElement,
         segments: { value: number; color: string }[],
@@ -274,13 +245,13 @@ export class StatsView extends ItemView {
         label: string,
     ): void {
         let cursor = 0;
-        const stops = segments.map(segment => {
+        const stops = segments.filter(segment => segment.value > 0).map(segment => {
             const start = cursor;
             cursor += segment.value;
             return `${segment.color} ${start}% ${cursor}%`;
-        }).join(', ');
+        }).join(', ') || 'var(--background-modifier-border) 0% 100%';
         const donut = parent.createDiv('sl-stats-redesigned__donut');
-        donut.setCssStyles({ background: `conic-gradient(${stops})` });
+        applyStaticStyleClasses(donut, [], { background: `conic-gradient(${stops})` });
         const span = donut.createSpan();
         span.createEl('strong', { text: center });
         span.appendText(label);
@@ -294,10 +265,7 @@ export class StatsView extends ItemView {
     ): void {
         const track = parent.createDiv('sl-stats-redesigned__track');
         const fill = track.createDiv('sl-stats-redesigned__fill');
-        fill.setCssStyles({
-            width: `${Math.max(0, Math.min(100, value))}%`,
-            backgroundColor: color,
-        });
+        applyStaticStyleClasses(fill, [], { width: `${Math.max(0, Math.min(100, value))}%`, backgroundColor: color });
     }
 
     /** Scribe-compatible label + value + bar row. */
@@ -323,7 +291,7 @@ export class StatsView extends ItemView {
         const legend = parent.createDiv('sl-stats-redesigned__legend');
         for (const entry of entries) {
             const row = legend.createDiv();
-            row.createEl('i').setCssStyles({ background: entry.color });
+            applyStaticStyleClasses(row.createEl('i'), [], { background: entry.color });
             row.appendText(entry.label);
             row.createEl('b', { text: entry.value });
         }
@@ -383,6 +351,7 @@ export class StatsView extends ItemView {
         parent: HTMLElement,
         stats: ReturnType<SceneManager['getStatistics']>,
     ): void {
+        const project = this.sceneManager.activeProject;
         const redesigned = this.plugin.settings.statsViewMode !== 'original';
         const overviewContainer = redesigned
             ? parent
@@ -404,8 +373,12 @@ export class StatsView extends ItemView {
         let readMinutes: number;
         if (cpm > 0 && isScriptioContinuaLocale(locale)) {
             // Sum CJK chars across all scenes (cheaper than re-tokenising).
-            const scenes = (this.plugin.sceneManager?.getAllScenes?.() ?? [])
-                .filter(this.kmInScope); // fork: volume scope
+            const scenes = filterScenesByVolume(
+                this.app,
+                this.sceneManager.activeProject,
+                this.plugin.sceneManager?.getAllScenes?.() ?? [],
+                false,
+            );
             let chars = 0;
             for (const s of scenes) if (s.body) chars += countReadingCharacters(s.body);
             readMinutes = chars > 0 ? Math.round(chars / cpm) : Math.round(stats.totalWords / wpm);
@@ -416,37 +389,118 @@ export class StatsView extends ItemView {
         const readM = readMinutes % 60;
         this.createStatCard(row, 'book-open', 'Read Time',
             readH > 0 ? `${readH}h ${readM}m` : `${readMinutes}m`);
-        // fork: realized stages of off page lines
-        if (this.kmOffPage.length) this.createStatCard(row, 'cloud', 'Off page stages told', offPageCardValue(this.kmOffPage));
+        if (this.offPageCoverage.length > 0) {
+            this.createStatCard(row, 'cloud', 'Off page stages told', offPageCardValue(this.offPageCoverage));
+        }
 
         const renderProjectOverview = (section: HTMLElement): void => {
-            // fork: volume goal / sum of volume goals when volumes are defined
-            const statsScope = getStatsScope(this.app, this.sceneManager.activeProject?.filePath);
-            const totalTarget = (statsScope.volumes.length
-                ? scopedWordGoal(statsScope, this.plugin.settings.projectWordGoal, stats.totalTargetWords)
-                : undefined) || this.plugin.settings.projectWordGoal || stats.totalTargetWords || 80000;
-            const wordPct = Math.round((stats.totalWords / totalTarget) * 100);
+            const selectedVolume = getScopedVolume(this.app, project);
+            const useCharacters = this.plugin.settings.countUnit === 'chars';
+            const unitLabel = useCharacters ? 'characters' : 'words';
+            const actualCount = useCharacters ? stats.totalChars : stats.totalWords;
+            const rawVolumeGoal = useCharacters ? selectedVolume?.charGoal : selectedVolume?.wordGoal;
+            const selectedVolumeGoal = rawVolumeGoal !== undefined
+                && Number.isSafeInteger(Number(rawVolumeGoal))
+                && Number(rawVolumeGoal) > 0
+                ? Number(rawVolumeGoal)
+                : undefined;
+            const defaultTarget = useCharacters
+                ? this.plugin.settings.projectCharacterGoal
+                : this.plugin.settings.projectWordGoal || stats.totalTargetWords || 80000;
+            const projectGoal = useCharacters ? project?.charGoal : project?.wordGoal;
+            const totalTarget = selectedVolume
+                ? selectedVolumeGoal ?? defaultTarget
+                : projectGoal ?? totalVolumeGoal(projectVolumes(project), useCharacters) ?? defaultTarget; // fork: sum of the volume goals
+            const progress = totalTarget ? Math.round((actualCount / totalTarget) * 100) : undefined;
             const goalRow = section.createDiv('stats-sprint-goal sl-stats-redesigned__goal');
             goalRow.createSpan({
-                text: `${stats.totalWords.toLocaleString()} / ${totalTarget.toLocaleString()} words (${wordPct}%)`,
+                text: totalTarget
+                    ? `${actualCount.toLocaleString()} / ${totalTarget.toLocaleString()} ${unitLabel} (${progress}%)`
+                    : `${actualCount.toLocaleString()} ${unitLabel} · No goal set`,
             });
-            const bar = goalRow.createDiv(
-                'stats-bar stats-bar-wide sl-stats-redesigned__track',
-            );
-            const fill = bar.createDiv('stats-bar-fill sl-stats-redesigned__fill');
-            fill.setCssStyles({
-                width: `${Math.min(100, wordPct)}%`,
-                backgroundColor: 'var(--sl-success, #4CAF50)',
+            if (progress !== undefined) {
+                const bar = goalRow.createDiv(
+                    'stats-bar stats-bar-wide sl-stats-redesigned__track',
+                );
+                const fill = bar.createDiv('stats-bar-fill sl-stats-redesigned__fill');
+                applyStaticStyleClasses(fill, [{ property: "background-color", className: "sl-generated-style-background-color-var-sl-success-4caf50" }], { width: `${Math.min(100, progress)}%` });
+            }
+
+            const goalControl = section.createDiv('stats-book-goal-control');
+            const goalLabel = goalControl.createEl('label', {
+                text: `${selectedVolume ? 'Volume' : 'Book'} ${useCharacters ? 'character' : 'word'} goal`,
+            });
+            const goalInput = goalLabel.createEl('input', {
+                attr: {
+                    type: 'number',
+                    min: '1',
+                    step: '1000',
+                    placeholder: defaultTarget ? String(defaultTarget) : '',
+                    'aria-label': selectedVolume
+                        ? `Volume ${useCharacters ? 'character' : 'word'} goal; leave blank to use the global goal`
+                        : `Book ${useCharacters ? 'character' : 'word'} goal; leave blank to use the global goal`,
+                },
+            });
+            const currentGoal = selectedVolume ? selectedVolumeGoal : projectGoal;
+            goalInput.value = currentGoal ? String(currentGoal) : '';
+            const saveBookGoal = async (): Promise<void> => {
+                if (!project) return;
+                const rawValue = goalInput.value.trim();
+                const parsedGoal = rawValue ? Number(rawValue) : undefined;
+                if (rawValue && (!Number.isSafeInteger(parsedGoal) || (parsedGoal ?? 0) < 1)) {
+                    goalInput.value = currentGoal ? String(currentGoal) : '';
+                    return;
+                }
+                const previousGoal = selectedVolume
+                    ? (useCharacters ? selectedVolume.charGoal : selectedVolume.wordGoal)
+                    : projectGoal;
+                if (selectedVolume) {
+                    if (useCharacters) selectedVolume.charGoal = parsedGoal;
+                    else selectedVolume.wordGoal = parsedGoal;
+                } else if (useCharacters) {
+                    project.charGoal = parsedGoal;
+                } else {
+                    project.wordGoal = parsedGoal;
+                }
+                try {
+                    await this.sceneManager.saveProjectFrontmatter(project);
+                    if (this.rootContainer) this.renderView(this.rootContainer);
+                } catch (error) {
+                    if (selectedVolume) {
+                        if (useCharacters) selectedVolume.charGoal = previousGoal;
+                        else selectedVolume.wordGoal = previousGoal;
+                    } else if (useCharacters) {
+                        project.charGoal = previousGoal as number | undefined;
+                    } else {
+                        project.wordGoal = previousGoal as number | undefined;
+                    }
+                    goalInput.value = typeof previousGoal === 'string' || typeof previousGoal === 'number'
+                        ? String(previousGoal)
+                        : '';
+                    console.error('StoryLine: failed to save project goal', error);
+                }
+            };
+            goalInput.addEventListener('change', () => {
+                void saveBookGoal();
             });
 
             const tracker = this.plugin.writingTracker;
-            const deadline = scopedDeadline(statsScope, tracker.getProjectDeadline()); // fork: volume deadline
-            const deadlinePlan = buildDeadlinePlan(
-                deadline.deadline,
+            const trackerDeadline = tracker.getProjectDeadline();
+            const rawDeadline = selectedVolume ? selectedVolume.deadline
+                : trackerDeadline.deadline || latestVolumeDeadline(projectVolumes(project)); // fork: else the latest volume deadline
+            const deadlineValue = rawDeadline instanceof Date && Number.isFinite(rawDeadline.getTime())
+                ? rawDeadline.toISOString().slice(0, 10)
+                : typeof rawDeadline === 'string' ? rawDeadline.slice(0, 10) : '';
+            const deadlineDate = new Date(`${deadlineValue}T00:00:00.000Z`);
+            const hasValidDeadline = /^\d{4}-\d{2}-\d{2}$/.test(deadlineValue)
+                && Number.isFinite(deadlineDate.getTime())
+                && deadlineDate.toISOString().slice(0, 10) === deadlineValue;
+            const deadlinePlan = hasValidDeadline && totalTarget ? buildDeadlinePlan(
+                deadlineValue,
                 totalTarget,
-                stats.totalWords,
-                deadline.includeWeekends,
-            );
+                actualCount,
+                trackerDeadline.includeWeekends,
+            ) : null;
             if (deadlinePlan) {
                 const deadlineRow = section.createDiv(
                     'stats-deadline-plan sl-stats-redesigned__deadline',
@@ -455,22 +509,22 @@ export class StatsView extends ItemView {
                 if (deadlinePlan.overdue) {
                     deadlineRow.createSpan({
                         cls: 'stats-deadline-overdue',
-                        text: `Overdue · ${deadlinePlan.remainingWords.toLocaleString()} words remaining`,
+                        text: `Overdue · ${deadlinePlan.remainingWords.toLocaleString()} ${unitLabel} remaining`,
                     });
                 } else {
                     deadlineRow.createSpan({
-                        text: `${deadlinePlan.remainingWords.toLocaleString()} remaining · `
+                        text: `${deadlinePlan.remainingWords.toLocaleString()} ${unitLabel} remaining · `
                             + `${deadlinePlan.availableDays} writing days · `
-                            + `${deadlinePlan.wordsPerDay.toLocaleString()} words/day`,
+                            + `${deadlinePlan.wordsPerDay.toLocaleString()} ${unitLabel}/day`,
                     });
                 }
             }
-            const history = tracker.getFullHistory();
+            const history = useCharacters ? tracker.getFullCharacterHistory() : tracker.getFullHistory();
             const activeDays = Object.entries(history).filter(([, w]) => w > 0);
             if (activeDays.length >= 3) {
-                const totalHistWords = activeDays.reduce((s, [, w]) => s + w, 0);
-                const avgDaily = Math.round(totalHistWords / activeDays.length);
-                const remaining = Math.max(0, totalTarget - stats.totalWords);
+                const totalHistory = activeDays.reduce((sum, [, count]) => sum + count, 0);
+                const avgDaily = Math.round(totalHistory / activeDays.length);
+                const remaining = totalTarget ? Math.max(0, totalTarget - actualCount) : 0;
                 if (remaining > 0 && avgDaily > 0) {
                     const daysLeft = Math.ceil(remaining / avgDaily);
                     const finishDate = new Date();
@@ -480,17 +534,159 @@ export class StatsView extends ItemView {
                     });
                     section.createDiv({
                         cls: 'stats-pace-projection sl-stats-redesigned__callout',
-                        text: `${remaining.toLocaleString()} words remaining · ~${daysLeft} days at `
-                            + `${avgDaily.toLocaleString()} words/day · est. ${dateStr}`,
+                        text: `${remaining.toLocaleString()} ${unitLabel} remaining · ~${daysLeft} days at `
+                            + `${avgDaily.toLocaleString()} ${unitLabel}/day · est. ${dateStr}`,
                     });
                 }
             }
         };
         if (redesigned) {
             this.renderCollapsible(parent, 'target', 'Project Overview', true, renderProjectOverview);
+            const seriesFolder = this.sceneManager.getSeriesFolder();
+            if (project && seriesFolder) {
+                this.renderCollapsible(parent, 'library', 'Series overview', true, body => {
+                    void this.renderSeriesOverview(body, project, seriesFolder);
+                });
+            }
         } else {
             renderProjectOverview(overviewContainer);
+            const seriesFolder = this.sceneManager.getSeriesFolder();
+            if (project && seriesFolder) {
+                const seriesSection = parent.createDiv('stats-section');
+                seriesSection.createEl('h4', { text: 'Series overview' });
+                void this.renderSeriesOverview(seriesSection, project, seriesFolder);
+            }
         }
+    }
+
+    private async renderSeriesOverview(
+        section: HTMLElement,
+        project: StoryLineProject,
+        seriesFolder: string,
+    ): Promise<void> {
+        section.createEl('p', { cls: 'setting-item-description', text: 'Loading series totals…' });
+        const metadata = await this.plugin.seriesManager.loadSeriesMetadata(seriesFolder);
+        if (!section.isConnected || this.sceneManager.activeProject?.filePath !== project.filePath) return;
+        if (!metadata) {
+            section.empty();
+            section.createEl('p', { cls: 'setting-item-description', text: 'Series totals are unavailable.' });
+            return;
+        }
+
+        const books = await this.plugin.seriesManager.getSeriesBookSummaries(seriesFolder, metadata);
+        if (!section.isConnected || this.sceneManager.activeProject?.filePath !== project.filePath) return;
+        section.empty();
+        if (books.length === 0) {
+            section.createEl('p', { cls: 'setting-item-description', text: `No books found for ${metadata.name}.` });
+            return;
+        }
+
+        const totalScenes = books.reduce((total, book) => total + book.scenes, 0);
+        const useCharacters = this.plugin.settings.countUnit === 'chars';
+        const unitLabel = useCharacters ? 'characters' : 'words';
+        const totalCount = books.reduce((total, book) => total + (useCharacters ? book.characters : book.words), 0);
+        const defaultGoal = useCharacters
+            ? this.plugin.settings.projectCharacterGoal
+            : this.plugin.settings.projectWordGoal || 80000;
+        const bookGoals = books.map(book => (useCharacters ? book.project.charGoal : book.project.wordGoal) ?? defaultGoal);
+        const totalGoal = bookGoals.every(goal => typeof goal === 'number' && Number.isSafeInteger(goal) && goal > 0)
+            ? bookGoals.reduce((total, goal) => total + (goal as number), 0)
+            : undefined;
+        const progress = totalGoal ? Math.round((totalCount / totalGoal) * 100) : undefined;
+        section.createEl('p', { cls: 'setting-item-description', text: metadata.name });
+        const row = section.createDiv('stats-sprint-row sl-stats-redesigned__overview');
+        this.createStatCard(row, 'library', 'Books', String(books.length));
+        this.createStatCard(row, 'file-text', 'Scenes', totalScenes.toLocaleString());
+        this.createStatCard(row, 'pen-tool', useCharacters ? 'Characters' : 'Words', totalCount.toLocaleString());
+        if (totalGoal) this.createStatCard(row, 'target', 'Combined goal', totalGoal.toLocaleString());
+        const goalRow = section.createDiv('stats-sprint-goal sl-stats-redesigned__goal');
+        goalRow.createSpan({
+            text: totalGoal
+                ? `${totalCount.toLocaleString()} / ${totalGoal.toLocaleString()} ${unitLabel} (${progress}%)`
+                : `${totalCount.toLocaleString()} ${unitLabel} · No combined goal set`,
+        });
+        if (progress !== undefined) {
+            const bar = goalRow.createDiv('stats-bar stats-bar-wide sl-stats-redesigned__track');
+            const fill = bar.createDiv('stats-bar-fill sl-stats-redesigned__fill');
+            applyStaticStyleClasses(fill, [
+                { property: 'background-color', className: 'sl-generated-style-background-color-var-sl-success-4caf50' },
+            ], { width: `${Math.min(100, progress)}%` });
+        }
+
+        const booksList = section.createDiv('sl-series-dashboard__books');
+        for (const [index, book] of books.entries()) {
+            this.renderSeriesBook(booksList, book, index);
+        }
+    }
+
+    private renderSeriesBook(parent: HTMLElement, book: SeriesBookSummary, index: number): void {
+        const row = parent.createDiv('sl-series-dashboard__book');
+        const coverFile = book.project.coverImage
+            ? this.app.vault.getAbstractFileByPath(book.project.coverImage)
+            : null;
+        if (coverFile instanceof TFile) {
+            row.createEl('img', {
+                cls: 'sl-series-dashboard__cover',
+                attr: {
+                    src: this.app.vault.getResourcePath(coverFile),
+                    alt: `${book.project.title} cover`,
+                    loading: 'lazy',
+                },
+            });
+        } else {
+            row.createDiv({
+                cls: 'sl-series-dashboard__cover-fallback',
+                text: String(index + 1).padStart(2, '0'),
+            });
+        }
+
+        const details = row.createDiv('sl-series-dashboard__book-details');
+        details.createEl('h3', { text: book.project.title });
+        details.createEl('p', {
+            cls: 'sl-series-dashboard__book-structure',
+            text: `${book.scenes.toLocaleString()} scenes · ${book.acts.size} acts · ${book.chapters.size} chapters`,
+        });
+        const statuses = Array.from(book.statuses.entries())
+            .sort((a, b) => b[1] - a[1])
+            .map(([status, count]) => `${count} ${status}`)
+            .join(' · ');
+        if (statuses) details.createEl('p', { cls: 'sl-series-dashboard__book-statuses', text: statuses });
+
+        const useCharacters = this.plugin.settings.countUnit === 'chars';
+        const unitLabel = useCharacters ? 'characters' : 'words';
+        const actualCount = useCharacters ? book.characters : book.words;
+        const bookGoal = useCharacters ? book.project.charGoal : book.project.wordGoal;
+        const defaultGoal = useCharacters
+            ? this.plugin.settings.projectCharacterGoal
+            : this.plugin.settings.projectWordGoal || 80000;
+        const goal = bookGoal ?? defaultGoal;
+        const bookProgress = goal ? Math.round((actualCount / goal) * 100) : undefined;
+        const progressArea = row.createDiv('sl-series-dashboard__progress');
+        progressArea.createEl('strong', { text: `${actualCount.toLocaleString()} ${unitLabel}` });
+        progressArea.createSpan({
+            text: goal
+                ? `${bookGoal ? 'Book goal' : 'Default goal'} · ${goal.toLocaleString()}`
+                : 'No character goal set',
+        });
+        if (bookProgress !== undefined) {
+            const track = progressArea.createDiv('sl-series-dashboard__track');
+            const fill = track.createDiv('sl-series-dashboard__fill');
+            fill.style.width = `${Math.max(0, Math.min(100, bookProgress))}%`;
+            fill.setAttribute('aria-label', `${bookProgress}% of goal`);
+            progressArea.createSpan({ text: `${bookProgress}%` });
+        }
+
+        const openButton = row.createEl('button', {
+            cls: 'sl-series-dashboard__open',
+            text: 'Open book',
+        });
+        openButton.addEventListener('click', () => { void this.openSeriesBook(book.project); });
+    }
+
+    private async openSeriesBook(project: StoryLineProject): Promise<void> {
+        await this.sceneManager.setActiveProject(project);
+        await this.leaf.setViewState({ type: BOARD_VIEW_TYPE, active: true, state: {} });
+        await this.app.workspace.revealLeaf(this.leaf);
     }
 
     // ════════════════════════════════════════════════════
@@ -532,7 +728,7 @@ export class StatsView extends ItemView {
             durationInput.value = String(mins);
             tracker.setSprintDuration(mins * 60_000);
         });
-        durationRow.createSpan({ cls: 'stats-sprint-duration-unit', text: 'min' });
+        durationRow.createSpan({ cls: 'stats-sprint-duration-unit', text: 'Min' });
 
         // Timer display
         const timerEl = sprintPanel.createDiv(
@@ -563,8 +759,8 @@ export class StatsView extends ItemView {
         let sprintEndChimePlayed = false;
 
         const updateTimerDisplay = () => {
-            const stats = this.sceneManager.queryService.getStatistics();
-            const totalNow = this.sceneManager.queryService.getStatistics(this.plugin.settings.excludeArcAnchorFromWordcount ?? true).totalWords;
+            const stats = this.getScopedStatistics();
+            const totalNow = this.getScopedStatistics(this.plugin.settings.excludeArcAnchorFromWordcount ?? true).totalWords;
             if (tracker.isSprintRunning()) {
                 const remaining = tracker.getSprintRemaining();
                 const mins = Math.floor(remaining / 60_000);
@@ -603,16 +799,16 @@ export class StatsView extends ItemView {
 
         startBtn.addEventListener('click', () => {
             sprintEndChimePlayed = false;
-            const stats = this.sceneManager.queryService.getStatistics();
-            tracker.startSprint(this.sceneManager.queryService.getStatistics(this.plugin.settings.excludeArcAnchorFromWordcount ?? true).totalWords);
+            const stats = this.getScopedStatistics();
+            tracker.startSprint(this.getScopedStatistics(this.plugin.settings.excludeArcAnchorFromWordcount ?? true).totalWords);
             if (this.sprintTimerId) window.clearInterval(this.sprintTimerId);
             this.sprintTimerId = window.setInterval(updateTimerDisplay, 1000);
             updateTimerDisplay();
         });
 
         stopBtn.addEventListener('click', () => {
-            const stats = this.sceneManager.queryService.getStatistics();
-            const entry = tracker.stopSprint(this.sceneManager.queryService.getStatistics(this.plugin.settings.excludeArcAnchorFromWordcount ?? true).totalWords);
+            const stats = this.getScopedStatistics();
+            const entry = tracker.stopSprint(this.getScopedStatistics(this.plugin.settings.excludeArcAnchorFromWordcount ?? true).totalWords);
             if (this.sprintTimerId) { window.clearInterval(this.sprintTimerId); this.sprintTimerId = null; }
             updateTimerDisplay();
             // Persist and re-render to show updated log
@@ -637,22 +833,30 @@ export class StatsView extends ItemView {
         updateTimerDisplay();
 
         const redesigned = this.isRedesigned;
-        const dailyGoal = this.plugin.settings.dailyWordGoal || 1000;
-        const weeklyGoal = this.plugin.settings.weeklyWordGoal || 7000;
-        const monthlyGoal = this.plugin.settings.monthlyWordGoal || 30000;
-        const todayWords = tracker.getTodayWords();
-        const weekWords = tracker.getThisWeekWords();
-        const monthWords = tracker.getThisMonthWords();
-        const goalPct = Math.min(100, Math.round((todayWords / dailyGoal) * 100));
+        const useCharacters = this.plugin.settings.countUnit === 'chars';
+        const unitLabel = useCharacters ? 'characters' : 'words';
+        const dailyGoal = useCharacters
+            ? this.plugin.settings.dailyCharacterGoal
+            : this.plugin.settings.dailyWordGoal || 1000;
+        const weeklyGoal = useCharacters
+            ? this.plugin.settings.weeklyCharacterGoal
+            : this.plugin.settings.weeklyWordGoal || 7000;
+        const monthlyGoal = useCharacters
+            ? this.plugin.settings.monthlyCharacterGoal
+            : this.plugin.settings.monthlyWordGoal || 30000;
+        const todayCount = useCharacters ? tracker.getTodayCharacters() : tracker.getTodayWords();
+        const weekCount = useCharacters ? tracker.getThisWeekCharacters() : tracker.getThisWeekWords();
+        const monthCount = useCharacters ? tracker.getThisMonthCharacters() : tracker.getThisMonthWords();
+        const goalPct = dailyGoal ? Math.min(100, Math.round((todayCount / dailyGoal) * 100)) : 0;
 
         // Scribe places the goal rings directly below the sprint timer.
         if (redesigned) {
             const ringsRow = section.createDiv('stats-rings sl-stats-redesigned__ring-row');
-            this.renderRing(ringsRow, 'Today', goalPct, 'var(--sl-accent-hover)');
-            this.renderRing(ringsRow, 'This week',
-                Math.min(100, Math.round((weekWords / Math.max(1, weeklyGoal)) * 100)));
-            this.renderRing(ringsRow, 'This month',
-                Math.min(100, Math.round((monthWords / Math.max(1, monthlyGoal)) * 100)),
+            if (dailyGoal) this.renderRing(ringsRow, 'Today', goalPct, 'var(--sl-accent-hover)');
+            if (weeklyGoal) this.renderRing(ringsRow, 'This week',
+                Math.min(100, Math.round((weekCount / weeklyGoal) * 100)));
+            if (monthlyGoal) this.renderRing(ringsRow, 'This month',
+                Math.min(100, Math.round((monthCount / monthlyGoal) * 100)),
                 'var(--sl-warning, var(--sl-accent-hover))');
         }
 
@@ -691,22 +895,24 @@ export class StatsView extends ItemView {
                 ? 'stats-sprint-goal sl-stats-redesigned__goal'
                 : 'stats-sprint-goal',
         );
+        const dailySummary = dailyGoal
+            ? `Today: ${todayCount.toLocaleString()} / ${dailyGoal.toLocaleString()} ${unitLabel}`
+            : `Today: ${todayCount.toLocaleString()} ${unitLabel} · No goal set`;
         if (redesigned) {
             const head = goalRow.createDiv();
-            head.createSpan({
-                text: `Today: ${todayWords.toLocaleString()} / ${dailyGoal.toLocaleString()} words`,
-            });
-            head.createEl('b', { text: `${goalPct}%` });
-            this.renderTrackBar(goalRow, goalPct,
-                goalPct >= 100 ? 'var(--sl-success)' : 'var(--sl-accent-hover)');
+            head.createSpan({ text: dailySummary });
+            if (dailyGoal) {
+                head.createEl('b', { text: `${goalPct}%` });
+                this.renderTrackBar(goalRow, goalPct,
+                    goalPct >= 100 ? 'var(--sl-success)' : 'var(--sl-accent-hover)');
+            }
         } else {
-            goalRow.createSpan({ text: `Today: ${todayWords.toLocaleString()} / ${dailyGoal.toLocaleString()} words (${goalPct}%)` });
-            const goalBar = goalRow.createDiv('stats-bar stats-bar-wide');
-            const goalFill = goalBar.createDiv('stats-bar-fill');
-            goalFill.setCssStyles({
-                width: `${goalPct}%`,
-                backgroundColor: goalPct >= 100 ? 'var(--sl-success, #4CAF50)' : 'var(--sl-info, #2196F3)',
-            });
+            goalRow.createSpan({ text: dailyGoal ? `${dailySummary} (${goalPct}%)` : dailySummary });
+            if (dailyGoal) {
+                const goalBar = goalRow.createDiv('stats-bar stats-bar-wide');
+                const goalFill = goalBar.createDiv('stats-bar-fill');
+                applyStaticStyleClasses(goalFill, [], { width: `${goalPct}%`, backgroundColor: goalPct >= 100 ? 'var(--sl-success, #4CAF50)' : 'var(--sl-info, #2196F3)' });
+            }
         }
 
         // ── Sprint Log Summary ─────────────────────────
@@ -720,12 +926,12 @@ export class StatsView extends ItemView {
 
         // Trio of progress rings (Today / This week / This month)
         const ringsRow = section.createDiv('stats-rings');
-        this.renderProgressRing(ringsRow, 'Today', todayWords, dailyGoal, 'var(--sl-info, #2196F3)');
-        this.renderProgressRing(ringsRow, 'This week', weekWords, weeklyGoal, 'var(--sl-accent, #9c6bff)');
-        this.renderProgressRing(ringsRow, 'This month', monthWords, monthlyGoal, 'var(--sl-warning, #ffb74d)');
+        if (dailyGoal) this.renderProgressRing(ringsRow, 'Today', todayCount, dailyGoal, 'var(--sl-info, #2196F3)');
+        if (weeklyGoal) this.renderProgressRing(ringsRow, 'This week', weekCount, weeklyGoal, 'var(--sl-accent, #9c6bff)');
+        if (monthlyGoal) this.renderProgressRing(ringsRow, 'This month', monthCount, monthlyGoal, 'var(--sl-warning, #ffb74d)');
 
         // 7-day sparkline
-        const recent = tracker.getRecentDays(7).reverse();
+        const recent = (useCharacters ? tracker.getRecentCharacterDays(7) : tracker.getRecentDays(7)).reverse();
         const maxDay = Math.max(...recent.map(d => d.words), 1);
         const sparkSection = section.createDiv('stats-sprint-sparkline');
         sparkSection.createSpan({ cls: 'stats-sprint-sparkline-label', text: 'Last 7 days:' });
@@ -734,8 +940,8 @@ export class StatsView extends ItemView {
             const col = sparkRow.createDiv('stats-sprint-spark-col');
             const hPct = (day.words / maxDay) * 100;
             const b = col.createDiv('stats-sprint-spark-bar');
-            b.setCssStyles({ height: `${Math.max(2, hPct)}%` });
-            b.setAttribute('title', `${day.date}: ${day.words} words`);
+            applyStaticStyleClasses(b, [], { height: `${Math.max(2, hPct)}%` });
+            b.setAttribute('title', `${day.date}: ${day.words} ${unitLabel}`);
             col.createDiv({ cls: 'stats-sprint-spark-label', text: day.date.slice(5) });
         }
 
@@ -751,7 +957,7 @@ export class StatsView extends ItemView {
                 const col = revRow.createDiv('stats-sprint-spark-col');
                 const hPct = (day.words / maxRev) * 100;
                 const b = col.createDiv('stats-sprint-spark-bar stats-revision-bar');
-                b.setCssStyles({ height: `${Math.max(2, hPct)}%` });
+                applyStaticStyleClasses(b, [], { height: `${Math.max(2, hPct)}%` });
                 b.setAttribute('title', `${day.date}: ${day.words} words revised`);
                 col.createDiv({ cls: 'stats-sprint-spark-label', text: day.date.slice(5) });
             }
@@ -816,7 +1022,11 @@ export class StatsView extends ItemView {
     // ════════════════════════════════════════════════════
 
     private renderWritingHistory(parent: HTMLElement): void {
-        const history = this.plugin.writingTracker.getFullHistory();
+        const useCharacters = this.plugin.settings.countUnit === 'chars';
+        const unitLabel = useCharacters ? 'characters' : 'words';
+        const history = useCharacters
+            ? this.plugin.writingTracker.getFullCharacterHistory()
+            : this.plugin.writingTracker.getFullHistory();
         const changes = this.plugin.writingTracker.getFullChangeHistory();
         const entries = Object.entries(history)
             .map(([date, words]) => ({ date, words }))
@@ -839,7 +1049,10 @@ export class StatsView extends ItemView {
             const yearEntries = entries.filter(entry => entry.date.startsWith(`${selectedYear}-`));
             const yearTotal = yearEntries.reduce((total, entry) => total + entry.words, 0);
             const activeDays = yearEntries.filter(entry => entry.words > 0).length;
-            const dailyGoal = Math.max(1, this.plugin.settings.dailyWordGoal || 1000);
+            const dailyGoal = useCharacters
+                ? this.plugin.settings.dailyCharacterGoal
+                : this.plugin.settings.dailyWordGoal || 1000;
+            const activityScale = dailyGoal ?? Math.max(1, ...yearEntries.map(entry => entry.words));
 
             const controls = content.createDiv('stats-history-calendar-controls');
             const previous = controls.createEl('button', {
@@ -878,7 +1091,7 @@ export class StatsView extends ItemView {
             });
             controls.createSpan({
                 cls: 'stats-history-year-summary',
-                text: `${yearTotal.toLocaleString()} words | ${activeDays} active days`,
+                text: `${yearTotal.toLocaleString()} ${unitLabel} | ${activeDays} active days`,
             });
 
             const januaryFirst = new Date(selectedYear, 0, 1, 12);
@@ -899,18 +1112,18 @@ export class StatsView extends ItemView {
 
             const gridWrap = layout.createDiv('stats-history-calendar-grid-wrap');
             const monthTrack = gridWrap.createDiv('stats-history-month-track');
-            monthTrack.setCssStyles({ gridTemplateColumns: `repeat(${weekCount}, var(--stats-history-cell-step))` });
+            applyStaticStyleClasses(monthTrack, [], { gridTemplateColumns: `repeat(${weekCount}, var(--stats-history-cell-step))` });
             const monthFormatter = new Intl.DateTimeFormat(undefined, { month: 'short' });
             for (let month = 0; month < 12; month++) {
                 const firstOfMonth = new Date(selectedYear, month, 1, 12);
                 const dayOfYear = Math.floor((firstOfMonth.getTime() - januaryFirst.getTime()) / 86400000);
                 const week = Math.floor((firstWeekday + dayOfYear) / 7);
                 const label = monthTrack.createSpan({ text: monthFormatter.format(firstOfMonth) });
-                label.setCssStyles({ gridColumn: `${week + 1} / span 4` });
+                applyStaticStyleClasses(label, [], { gridColumn: `${week + 1} / span 4` });
             }
 
             const grid = gridWrap.createDiv('stats-history-calendar-grid');
-            grid.setCssStyles({ gridTemplateColumns: `repeat(${weekCount}, var(--stats-history-cell-step))` });
+            applyStaticStyleClasses(grid, [], { gridTemplateColumns: `repeat(${weekCount}, var(--stats-history-cell-step))` });
             const fullDateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
             const dateKey = (date: Date) => [
                 date.getFullYear(),
@@ -924,9 +1137,9 @@ export class StatsView extends ItemView {
                 for (let weekday = 0; weekday < 7; weekday++) {
                     const date = new Date(selectedYear, 0, 1 + startOffset + week * 7 + weekday, 12);
                     const key = dateKey(date);
-                    const words = history[key] || 0;
-                    const level = words <= 0 ? 0 : words >= dailyGoal ? 4 : Math.min(3, Math.ceil((words / dailyGoal) * 4));
-                    const tooltipText = `${fullDateFormatter.format(date)}: ${words.toLocaleString()} words`;
+                    const count = history[key] || 0;
+                    const level = count <= 0 ? 0 : count >= activityScale ? 4 : Math.min(3, Math.ceil((count / activityScale) * 4));
+                    const tooltipText = `${fullDateFormatter.format(date)}: ${count.toLocaleString()} ${unitLabel}`;
                     const day = grid.createEl('button', {
                         cls: `stats-history-day level-${level}${date.getFullYear() === selectedYear ? '' : ' is-outside-year'}`,
                         attr: {
@@ -943,17 +1156,17 @@ export class StatsView extends ItemView {
                 }
             }
 
-            const selectedWords = history[dateKey(selectedDate)] || 0;
+            const selectedCount = history[dateKey(selectedDate)] || 0;
             content.createDiv({
                 cls: 'stats-history-selected-date',
-                text: `${fullDateFormatter.format(selectedDate)}: ${selectedWords.toLocaleString()} words`,
+                text: `${fullDateFormatter.format(selectedDate)}: ${selectedCount.toLocaleString()} ${unitLabel}`,
             });
             const legend = content.createDiv('stats-history-calendar-legend');
             legend.createSpan({ text: 'Less' });
             for (let level = 0; level <= 4; level++) {
                 legend.createSpan({ cls: `stats-history-day-swatch level-${level}`, attr: { 'aria-hidden': 'true' } });
             }
-            legend.createSpan({ text: 'Daily goal' });
+            legend.createSpan({ text: dailyGoal ? 'Daily goal' : 'Activity' });
         };
 
         const renderTrend = () => {
@@ -975,7 +1188,7 @@ export class StatsView extends ItemView {
                 content.querySelector('.stats-history-chart-wrap')?.remove();
                 const sliced = days > 0 ? entries.slice(-days) : entries;
                 const wrap = content.createDiv('stats-history-chart-wrap');
-                this.renderHistoryBarChart(wrap, sliced);
+                this.renderHistoryBarChart(wrap, sliced, unitLabel);
                 if (redesigned && sliced.length > 0) {
                     const axis = wrap.createDiv('sl-stats-redesigned__axis');
                     axis.createSpan({ text: this.formatHistoryDate(sliced[0].date, { month: 'short', day: 'numeric' }) });
@@ -993,9 +1206,9 @@ export class StatsView extends ItemView {
                         ? 'stats-change-summary sl-stats-redesigned__change-summary'
                         : 'stats-change-summary',
                 );
-                changeSummary.createSpan({ cls: 'is-added', text: `+ ${summary.added.toLocaleString()} added` });
-                changeSummary.createSpan({ cls: 'is-deleted', text: `- ${summary.deleted.toLocaleString()} deleted` });
-                changeSummary.createSpan({ text: `${(summary.added - summary.deleted).toLocaleString()} net` });
+                changeSummary.createSpan({ cls: 'is-added', text: `+ ${summary.added.toLocaleString()} words added` });
+                changeSummary.createSpan({ cls: 'is-deleted', text: `- ${summary.deleted.toLocaleString()} words deleted` });
+                changeSummary.createSpan({ text: `${(summary.added - summary.deleted).toLocaleString()} net words` });
             };
 
             ranges.forEach((days, i) => {
@@ -1047,15 +1260,19 @@ export class StatsView extends ItemView {
         return new Intl.DateTimeFormat(undefined, options).format(new Date(year, month - 1, day, 12));
     }
 
-    private renderHistoryBarChart(parent: HTMLElement, data: { date: string; words: number }[]): void {
+    private renderHistoryBarChart(
+        parent: HTMLElement,
+        data: { date: string; words: number }[],
+        unitLabel = 'words',
+    ): void {
         const maxVal = Math.max(...data.map(d => d.words), 1);
         if (this.isRedesigned) {
             // Scribe renders the history as a flat row of <i> bars with no per-day labels.
             const chart = parent.createDiv('sl-stats-redesigned__history');
             for (const entry of data) {
                 const bar = chart.createEl('i');
-                bar.setCssStyles({ height: `${Math.max(3, (entry.words / maxVal) * 100)}%` });
-                bar.setAttribute('title', `${this.formatHistoryDate(entry.date, { dateStyle: 'full' })}: ${entry.words.toLocaleString()} words`);
+                applyStaticStyleClasses(bar, [], { height: `${Math.max(3, (entry.words / maxVal) * 100)}%` });
+                bar.setAttribute('title', `${this.formatHistoryDate(entry.date, { dateStyle: 'full' })}: ${entry.words.toLocaleString()} ${unitLabel}`);
             }
             return;
         }
@@ -1064,8 +1281,8 @@ export class StatsView extends ItemView {
             const col = chart.createDiv('stats-history-col');
             const hPct = (entry.words / maxVal) * 100;
             const bar = col.createDiv('stats-history-bar');
-            bar.setCssStyles({ height: `${Math.max(2, hPct)}%` });
-            bar.setAttribute('title', `${this.formatHistoryDate(entry.date, { dateStyle: 'full' })}: ${entry.words.toLocaleString()} words`);
+            applyStaticStyleClasses(bar, [], { height: `${Math.max(2, hPct)}%` });
+            bar.setAttribute('title', `${this.formatHistoryDate(entry.date, { dateStyle: 'full' })}: ${entry.words.toLocaleString()} ${unitLabel}`);
             if (data.length <= 31) {
                 col.createDiv({
                     cls: 'stats-history-label',
@@ -1089,17 +1306,9 @@ export class StatsView extends ItemView {
 
         // ── Chapter scene lengths (data prepared up front so the redesigned
         //    two-column layout can place the donut beside the bars) ──
-        const chapterMap: Record<string, { count: number; scenes: number }> = {};
-        for (const s of allScenes) {
-            const aKey = s.act !== undefined ? String(s.act) : '?';
-            const cKey = s.chapter !== undefined ? String(s.chapter) : '?';
-            const key = `Act ${aKey}, Ch ${cKey}`;
-            if (!chapterMap[key]) chapterMap[key] = { count: 0, scenes: 0 };
-            chapterMap[key].count += this.getSceneCount(s);
-            chapterMap[key].scenes += 1;
-        }
-        const chapEntries = Object.entries(chapterMap)
-            .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+        const countUnit = this.plugin.settings.countUnit === 'chars' ? 'chars' : 'words';
+        const excludeArcAnchor = this.plugin.settings.excludeArcAnchorFromWordcount ?? true;
+        const chapEntries = aggregateChapterBarCounts(allScenes, countUnit, excludeArcAnchor);
 
         if (redesigned) {
             const twoCol = parent.createDiv('sl-stats-redesigned__two-col');
@@ -1148,10 +1357,7 @@ export class StatsView extends ItemView {
                 for (const [label, data] of chapEntries) {
                     const outlier = data.count > outlierThresh && medianCw > 0;
                     const bar = bars.createDiv();
-                    bar.setCssStyles({
-                        height: `${Math.max(4, (data.count / maxCw) * 100)}%`,
-                        backgroundColor: outlier ? 'var(--sl-warning)' : 'var(--sl-accent)',
-                    });
+                    applyStaticStyleClasses(bar, [], { height: `${Math.max(4, (data.count / maxCw) * 100)}%`, backgroundColor: outlier ? 'var(--sl-warning)' : 'var(--sl-accent)' });
                     bar.setAttribute('title',
                         `${label}: ${data.count.toLocaleString()} ${this.getSceneCountLabel().toLowerCase()} (${data.scenes} scene${data.scenes !== 1 ? 's' : ''})`);
                     bar.createEl('small', { text: data.count.toLocaleString() });
@@ -1161,7 +1367,7 @@ export class StatsView extends ItemView {
                 chapCol.createEl('p', { cls: 'stats-empty', text: 'No chapters yet.' });
             }
 
-            this.renderChapterWordGoals(parent, allScenes);
+            this.renderChapterGoals(parent, allScenes, excludeArcAnchor);
             this.renderActBalance(parent, stats);
             return;
         }
@@ -1182,10 +1388,7 @@ export class StatsView extends ItemView {
             lic.createSpan({ text: ` ${cfg.label}: ${count} (${pct}%)` });
             const bar = li.createDiv('stats-bar');
             const fill = bar.createDiv('stats-bar-fill');
-            fill.setCssStyles({
-                width: `${pct}%`,
-                backgroundColor: cfg.color,
-            });
+            applyStaticStyleClasses(fill, [], { width: `${pct}%`, backgroundColor: cfg.color });
         }
 
         if (chapEntries.length > 1) {
@@ -1207,48 +1410,48 @@ export class StatsView extends ItemView {
                 });
                 const bar = row.createDiv('stats-bar');
                 const fill = bar.createDiv('stats-bar-fill');
-                fill.setCssStyles({
-                    width: `${pct}%`,
-                    backgroundColor: outlier ? 'var(--sl-warning, #FF9800)' : 'var(--sl-info, #2196F3)',
-                });
+                applyStaticStyleClasses(fill, [], { width: `${pct}%`, backgroundColor: outlier ? 'var(--sl-warning, #FF9800)' : 'var(--sl-info, #2196F3)' });
             }
         }
 
-        this.renderChapterWordGoals(parent, allScenes);
+        this.renderChapterGoals(parent, allScenes, excludeArcAnchor);
         this.renderActBalance(parent, stats);
     }
 
     /** fork: with a volume selected, only chapters that have a scene in it (Arc Points included). */
     private kmChapterInScope(scopedScenes: Scene[]): (chapter: number) => boolean {
-        if (!getScopedVolume(this.app, this.sceneManager.activeProject?.filePath)) return () => true;
+        if (!getScopedVolume(this.app, this.sceneManager.activeProject)) return () => true;
         const chapters = new Set(scopedScenes.map(scene => Number(scene.chapter)));
         return chapter => chapters.has(chapter);
     }
 
-    private renderChapterWordGoals(parent: HTMLElement, allScenes: Scene[]): void {
+    private renderChapterGoals(
+        parent: HTMLElement,
+        allScenes: Scene[],
+        excludeArcAnchor: boolean,
+    ): void {
         const section = parent.createDiv('stats-subsection sl-stats-chapter-goals-section');
-
-        const wordCounts = new Map<number, number>();
-        for (const scene of allScenes) {
-            if (this.plugin.settings.excludeArcAnchorFromWordcount && scene.arcAnchor) continue;
-            if (scene.chapter === undefined) continue;
-            const chapter = Number(scene.chapter);
-            if (!Number.isSafeInteger(chapter) || chapter < 1) continue;
-            wordCounts.set(chapter, (wordCounts.get(chapter) ?? 0) + (scene.wordcount ?? 0));
-        }
-
-        const goals = this.sceneManager.getChapterWordGoals();
+        const countUnit = this.plugin.settings.countUnit === 'chars' ? 'chars' : 'words';
+        const unitLabel = countUnit === 'chars' ? 'characters' : 'words';
+        const actualCounts = aggregateChapterGoalCounts(
+            allScenes,
+            countUnit,
+            excludeArcAnchor,
+        );
+        const goals = countUnit === 'chars'
+            ? this.sceneManager.getChapterCharGoals()
+            : this.sceneManager.getChapterWordGoals();
         const chapters = Array.from(new Set([
             ...this.sceneManager.getDefinedChapters(),
-            ...wordCounts.keys(),
+            ...actualCounts.keys(),
             ...Object.keys(goals).map(Number),
         ]))
             .filter(chapter => Number.isSafeInteger(chapter) && chapter >= 1)
-            .filter(this.kmChapterInScope(allScenes)) // fork: volume scope
+            .filter(this.kmChapterInScope(allScenes)) // fork: only the volume's chapters
             .sort((a, b) => a - b);
 
         const heading = section.createDiv('sl-stats-chapter-goals__heading');
-        heading.createEl('h5', { cls: 'stats-subsection-title', text: 'Chapter word goals' });
+        heading.createEl('h5', { cls: 'stats-subsection-title', text: `Chapter ${unitLabel} goals` });
 
         if (chapters.length === 0) {
             section.createEl('p', { cls: 'stats-empty', text: 'No numbered chapters yet.' });
@@ -1264,20 +1467,20 @@ export class StatsView extends ItemView {
         const strip = section.createDiv('sl-stats-chapter-goal-strip');
         strip.setAttribute('role', 'list');
         for (const chapter of chapters) {
-            const actual = wordCounts.get(chapter) ?? 0;
+            const actual = actualCounts.get(chapter) ?? 0;
             const goal = goals[chapter];
             const percent = goal ? Math.round((actual / goal) * 100) : 0;
             const label = getChapterDisplayLabel(chapter, this.sceneManager.getChapterLabel(chapter));
             const countText = goal
-                ? `${actual.toLocaleString()} / ${goal.toLocaleString()} words`
-                : `${actual.toLocaleString()} words · Set goal`;
+                ? `${actual.toLocaleString()} / ${goal.toLocaleString()} ${unitLabel}`
+                : `${actual.toLocaleString()} ${unitLabel} · Set goal`;
             const card = strip.createEl('button', {
                 cls: 'sl-stats-chapter-goal-card',
                 attr: {
                     type: 'button',
                     role: 'listitem',
-                    'aria-label': `${label}. ${goal ? `${actual} of ${goal} words, ${percent}% complete` : `${actual} words, no goal set`}. ${goal ? 'Edit' : 'Set'} word goal.`,
-                    title: `${label}: ${goal ? `${actual.toLocaleString()} of ${goal.toLocaleString()} words (${percent}%)` : `${actual.toLocaleString()} words, no goal set`}`,
+                    'aria-label': `${label}. ${goal ? `${actual} of ${goal} ${unitLabel}, ${percent}% complete` : `${actual} ${unitLabel}, no goal set`}. ${goal ? 'Edit' : 'Set'} ${unitLabel} goal.`,
+                    title: `${label}: ${goal ? `${actual.toLocaleString()} of ${goal.toLocaleString()} ${unitLabel} (${percent}%)` : `${actual.toLocaleString()} ${unitLabel}, no goal set`}`,
                 },
             });
             card.createSpan({ cls: 'sl-stats-chapter-goal-card__label', text: label });
@@ -1286,11 +1489,9 @@ export class StatsView extends ItemView {
             if (goal) {
                 const cappedPercent = Math.min(percent, 100);
                 const ringColor = percent >= 100 ? 'var(--sl-success)' : 'var(--sl-accent)';
-                ring.setCssStyles({
-                    background: `conic-gradient(${ringColor} ${cappedPercent}%, var(--background-modifier-border) ${cappedPercent}% 100%)`,
-                });
+                applyStaticStyleClasses(ring, [], { background: `conic-gradient(${ringColor} ${cappedPercent}%, var(--background-modifier-border) ${cappedPercent}% 100%)` });
                 ring.setAttribute('role', 'progressbar');
-                ring.setAttribute('aria-label', `${label} word goal progress`);
+                ring.setAttribute('aria-label', `${label} ${unitLabel} goal progress`);
                 ring.setAttribute('aria-valuemin', '0');
                 ring.setAttribute('aria-valuemax', '100');
                 ring.setAttribute('aria-valuenow', String(cappedPercent));
@@ -1301,19 +1502,23 @@ export class StatsView extends ItemView {
             }
 
             card.createSpan({ cls: 'sl-stats-chapter-goal-card__value', text: countText });
-            card.addEventListener('click', () => this.openChapterWordGoalModal(chapter));
+            card.addEventListener('click', () => this.openChapterGoalModal(chapter, countUnit));
         }
     }
 
-    private openChapterWordGoalModal(chapterNumber: number): void {
-        const currentGoal = this.sceneManager.getChapterWordGoals()[chapterNumber];
+    private openChapterGoalModal(chapterNumber: number, countUnit: 'words' | 'chars'): void {
+        const isCharacters = countUnit === 'chars';
+        const unitLabel = isCharacters ? 'characters' : 'words';
+        const currentGoal = (isCharacters
+            ? this.sceneManager.getChapterCharGoals()
+            : this.sceneManager.getChapterWordGoals())[chapterNumber];
         const chapterLabel = getChapterDisplayLabel(chapterNumber, this.sceneManager.getChapterLabel(chapterNumber));
         const modal = new obsidian.Modal(this.app);
-        modal.titleEl.setText(`${chapterLabel} word goal`);
+        modal.titleEl.setText(`${chapterLabel} ${isCharacters ? 'character' : 'word'} goal`);
 
         let value = currentGoal === undefined ? '' : String(currentGoal);
         new obsidian.Setting(modal.contentEl)
-            .setName('Target words')
+            .setName(`Target ${unitLabel}`)
             .setDesc('Enter a positive whole number. Leave blank and save to remove the goal.')
             .addText(text => {
                 text.inputEl.type = 'number';
@@ -1328,13 +1533,16 @@ export class StatsView extends ItemView {
         const buttons = modal.contentEl.createDiv('structure-close-row');
         buttons.createEl('button', { text: 'Save', cls: 'mod-cta' }).addEventListener('click', () => {
             const trimmed = value.trim();
-            const wordGoal = trimmed ? Number(trimmed) : undefined;
-            if (wordGoal !== undefined && (!Number.isSafeInteger(wordGoal) || wordGoal < 1)) {
-                new obsidian.Notice('Enter a positive whole number of words.');
+            const goal = trimmed ? Number(trimmed) : undefined;
+            if (goal !== undefined && (!Number.isSafeInteger(goal) || goal < 1)) {
+                new obsidian.Notice(`Enter a positive whole number of ${unitLabel}.`);
                 return;
             }
 
-            this.sceneManager.setChapterWordGoal(chapterNumber, wordGoal).then(() => {
+            const saveGoal = isCharacters
+                ? this.sceneManager.setChapterCharGoal(chapterNumber, goal)
+                : this.sceneManager.setChapterWordGoal(chapterNumber, goal);
+            saveGoal.then(() => {
                 modal.close();
                 if (this.rootContainer) this.renderView(this.rootContainer);
             });
@@ -1361,10 +1569,7 @@ export class StatsView extends ItemView {
             actEntries.forEach(([act, count], index) => {
                 const pct = stats.totalScenes > 0 ? Math.round((count / stats.totalScenes) * 100) : 0;
                 const seg = strip.createDiv();
-                seg.setCssStyles({
-                    flexGrow: String(Math.max(1, count)),
-                    backgroundColor: this.segmentColor(index),
-                });
+                applyStaticStyleClasses(seg, [], { flexGrow: String(Math.max(1, count)), backgroundColor: this.segmentColor(index) });
                 seg.setAttribute('title', `${act}: ${count} scenes (${pct}%)`);
                 seg.setText(`${act} · ${pct}%`);
             });
@@ -1379,7 +1584,7 @@ export class StatsView extends ItemView {
             row.createSpan({ text: `${act}: ${count} scenes` });
             const bar = row.createDiv('stats-bar');
             const fill = bar.createDiv('stats-bar-fill');
-            fill.setCssStyles({ width: `${pct}%` });
+            applyStaticStyleClasses(fill, [], { width: `${pct}%` });
             row.createSpan({ cls: 'stats-percent', text: `${pct}%` });
         }
     }
@@ -1515,7 +1720,7 @@ export class StatsView extends ItemView {
                 const row = sec.createDiv('stats-row');
                 row.createSpan({ text: `${pov}: ${count} scenes (${pct}%)` });
                 const bar = row.createDiv('stats-bar');
-                bar.createDiv('stats-bar-fill').setCssStyles({ width: `${(count / maxPov) * 100}%` });
+                applyStaticStyleClasses(bar.createDiv('stats-bar-fill'), [], { width: `${(count / maxPov) * 100}%` });
             }
         }
 
@@ -1529,7 +1734,7 @@ export class StatsView extends ItemView {
                     const row = container.createDiv('stats-row');
                     row.createSpan({ text: `${name}: ${count} scene${count !== 1 ? 's' : ''}` });
                     const bar = row.createDiv('stats-bar');
-                    bar.createDiv('stats-bar-fill').setCssStyles({ width: `${(count / maxC) * 100}%` });
+                    applyStaticStyleClasses(bar.createDiv('stats-bar-fill'), [], { width: `${(count / maxC) * 100}%` });
                 }
             };
             renderRows(charEntries.slice(0, LIMIT), sec);
@@ -1554,7 +1759,7 @@ export class StatsView extends ItemView {
                 const row = sec.createDiv('stats-row');
                 row.createSpan({ text: `${loc}: ${count} scene${count !== 1 ? 's' : ''}` });
                 const bar = row.createDiv('stats-bar');
-                bar.createDiv('stats-bar-fill').setCssStyles({ width: `${(count / maxL) * 100}%` });
+                applyStaticStyleClasses(bar.createDiv('stats-bar-fill'), [], { width: `${(count / maxL) * 100}%` });
             }
         } else {
             parent.createEl('p', { cls: 'stats-empty', text: 'No location data.' });
@@ -1648,7 +1853,7 @@ export class StatsView extends ItemView {
                         cell.addClass(ratio <= 0.33 ? 'low' : ratio <= 0.66 ? 'medium' : 'high');
                     } else {
                         const opacity = Math.max(0.15, count / maxCount);
-                        cell.setCssStyles({ backgroundColor: `rgba(var(--sl-accent-rgb, 66, 150, 252), ${opacity})` });
+                        applyStaticStyleClasses(cell, [], { backgroundColor: `rgba(var(--sl-accent-rgb, 66, 150, 252), ${opacity})` });
                     }
                     cell.setAttribute('title', `${entry.name} in Ch ${ch}: ${count} scene${count !== 1 ? 's' : ''}`);
                     cell.textContent = String(count);
@@ -1859,7 +2064,7 @@ export class StatsView extends ItemView {
                 row.createSpan({ cls: 'pacing-avg-label', text: act });
                 row.createSpan({ cls: 'pacing-avg-value', text: `${avg.toLocaleString()} avg ${this.getSceneCountLabel().toLowerCase()} (${data.count} scene${data.count !== 1 ? 's' : ''})` });
                 const bar = row.createDiv('stats-bar');
-                bar.createDiv('stats-bar-fill').setCssStyles({ width: `${pct}%`, background: 'var(--sl-info,#2196F3)' });
+                applyStaticStyleClasses(bar.createDiv('stats-bar-fill'), [{ property: "background", className: "sl-generated-style-background-var-sl-info-2196f3" }], { width: `${pct}%` });
             }
         }
 
@@ -1891,7 +2096,7 @@ export class StatsView extends ItemView {
             const chart = distSec.createDiv('sl-stats-redesigned__distribution');
             for (const bkt of buckets) {
                 const bar = chart.createDiv();
-                bar.setCssStyles({ height: `${Math.max(4, (bkt.count / maxBkt) * 100)}%` });
+                applyStaticStyleClasses(bar, [], { height: `${Math.max(4, (bkt.count / maxBkt) * 100)}%` });
                 bar.setAttribute('title', `${bkt.label} ${this.getSceneCountLabel().toLowerCase()}: ${bkt.count} scene${bkt.count !== 1 ? 's' : ''}`);
                 bar.createEl('small', { text: String(bkt.count) });
                 bar.createSpan({ text: bkt.label });
@@ -1901,7 +2106,7 @@ export class StatsView extends ItemView {
             for (const bkt of buckets) {
                 const col = chart.createDiv('pacing-dist-col');
                 const bar = col.createDiv('pacing-dist-bar');
-                bar.setCssStyles({ height: `${Math.max(2, (bkt.count / maxBkt) * 100)}%` });
+                applyStaticStyleClasses(bar, [], { height: `${Math.max(2, (bkt.count / maxBkt) * 100)}%` });
                 bar.setAttribute('title', `${bkt.label} ${this.getSceneCountLabel().toLowerCase()}: ${bkt.count} scene${bkt.count !== 1 ? 's' : ''}`);
                 col.createDiv({ cls: 'pacing-dist-count', text: String(bkt.count) });
                 col.createDiv({ cls: 'pacing-dist-label', text: bkt.label });
@@ -1948,7 +2153,8 @@ export class StatsView extends ItemView {
     }
 
     private renderTensionSection(parent: HTMLElement): void {
-        const ordered = this.sceneManager.queryService.getFilteredScenes(undefined, { field: 'sequence', direction: 'asc' }).filter(this.kmInScope); // fork: volume scope
+        const ordered = filterScenesByVolume(this.app, this.sceneManager.activeProject,
+            this.sceneManager.queryService.getFilteredScenes(undefined, { field: 'sequence', direction: 'asc' }), false);
         const intensityScenes = ordered.filter(scene => scene.intensity !== undefined);
         if (intensityScenes.length > 2) {
             this.renderTensionCurve(parent, intensityScenes);
@@ -2012,10 +2218,7 @@ export class StatsView extends ItemView {
                 const row = actCol.createDiv('sl-stats-redesigned__dialogue-row');
                 row.createSpan({ text: act });
                 const track = row.createDiv('sl-stats-redesigned__track');
-                track.createDiv('sl-stats-redesigned__fill').setCssStyles({
-                    width: `${pct}%`,
-                    backgroundColor: 'var(--sl-accent)',
-                });
+                applyStaticStyleClasses(track.createDiv('sl-stats-redesigned__fill'), [{ property: "background-color", className: "sl-generated-style-background-color-var-sl-accent" }], { width: `${pct}%` });
                 row.createEl('b', { text: `${pct}%` });
             }
             return;
@@ -2029,9 +2232,9 @@ export class StatsView extends ItemView {
             row.createSpan({ text: `${act}: ${pct}% dialogue` });
             const bar = row.createDiv('stats-bar stats-stacked-bar');
             const df = bar.createDiv('stats-bar-fill stats-dialogue-fill');
-            df.setCssStyles({ width: `${pct}%` });
+            applyStaticStyleClasses(df, [], { width: `${pct}%` });
             const nf = bar.createDiv('stats-bar-fill stats-narrative-fill');
-            nf.setCssStyles({ width: `${100 - pct}%` });
+            applyStaticStyleClasses(nf, [], { width: `${100 - pct}%` });
         }
     }
 
@@ -2043,7 +2246,7 @@ export class StatsView extends ItemView {
             for (const scene of scenes) {
                 const val = scene.intensity || 0;
                 const bar = curve.createDiv();
-                bar.setCssStyles({ height: `${Math.max(4, (Math.abs(val) / 10) * 100)}%` });
+                applyStaticStyleClasses(bar, [], { height: `${Math.max(4, (Math.abs(val) / 10) * 100)}%` });
                 bar.setAttribute('title', `${scene.title || 'Untitled'}: ${val}/10`);
             }
             const axis = sec.createDiv('sl-stats-redesigned__curve-axis');
@@ -2056,7 +2259,7 @@ export class StatsView extends ItemView {
             const col = chart.createDiv('tension-col');
             const val = scene.intensity || 0;
             const bar = col.createDiv('tension-bar');
-            bar.setCssStyles({ height: `${(val / 10) * 100}%` });
+            applyStaticStyleClasses(bar, [], { height: `${(val / 10) * 100}%` });
             bar.setAttribute('title', `${scene.title || 'Untitled'}: ${val}/10`);
             col.createDiv({ cls: 'tension-label', text: String(val) });
         }
@@ -2152,7 +2355,7 @@ export class StatsView extends ItemView {
                 r.createSpan({ cls: 'stats-word-freq-word', text: word });
                 r.createSpan({ cls: 'stats-word-freq-count', text: `${count.toLocaleString()} (${((count / total) * 100).toFixed(2)}%)` });
                 const bar = r.createDiv('stats-bar');
-                bar.createDiv('stats-bar-fill').setCssStyles({ width: `${(count / maxF) * 100}%` });
+                applyStaticStyleClasses(bar.createDiv('stats-bar-fill'), [], { width: `${(count / maxF) * 100}%` });
             }
             if (!useFiltered) {
                 wordListEl.createEl('p', { cls: 'stats-hint', text: 'Showing all words including common words and character names.' });
@@ -2479,7 +2682,8 @@ export class StatsView extends ItemView {
     // ════════════════════════════════════════════════════
 
     private renderPacingCoach(parent: HTMLElement, _allScenes: Scene[]): void {
-        const ordered = this.sceneManager.queryService.getFilteredScenes(undefined, { field: 'sequence', direction: 'asc' }).filter(this.kmInScope); // fork: volume scope
+        const ordered = filterScenesByVolume(this.app, this.sceneManager.activeProject,
+            this.sceneManager.queryService.getFilteredScenes(undefined, { field: 'sequence', direction: 'asc' }), false);
         if (ordered.length < 3) return;
 
         const sec = parent.createDiv('stats-subsection');
@@ -2496,7 +2700,7 @@ export class StatsView extends ItemView {
 
             const col = chart.createDiv('pacing-coach-col');
             const bar = col.createDiv('pacing-coach-bar');
-            bar.setCssStyles({ height: `${Math.max(2, hPct)}%` });
+            applyStaticStyleClasses(bar, [], { height: `${Math.max(2, hPct)}%` });
 
             if (!hasConflict && wc > 0) {
                 bar.addClass('pacing-no-conflict');
@@ -2564,7 +2768,8 @@ export class StatsView extends ItemView {
 
     private renderWarnings(parent: HTMLElement, allScenes: Scene[]): void {
         if (this.plugin.settings.enablePlotHoleDetection && allScenes.length > 0) {
-            const includeArcPoints = this.plugin.settings.statsWarningsIncludeArcPoints !== false;
+            const excludeArcPoints = this.plugin.settings.excludeArcPointsFromWarnings ?? true;
+            // fork: quick switch for the upstream setting "Exclude arc points from plot warnings"
             if (allScenes.some(s => s.arcAnchor)) {
                 const toggleWrap = parent.createEl('label', {
                     cls: 'sl-toggle-wrap stats-warning-arc-toggle',
@@ -2572,14 +2777,14 @@ export class StatsView extends ItemView {
                 });
                 toggleWrap.createSpan({ cls: 'sl-toggle-label', text: 'Arc points' });
                 const cb = toggleWrap.createEl('input', { type: 'checkbox' });
-                cb.checked = includeArcPoints;
+                cb.checked = !excludeArcPoints;
                 toggleWrap.createSpan({ cls: 'sl-toggle-track' });
                 toggleWrap.createSpan({
                     cls: 'stats-warning-arc-toggle-state',
-                    text: includeArcPoints ? 'shown' : 'hidden',
+                    text: excludeArcPoints ? 'hidden' : 'shown',
                 });
                 cb.addEventListener('change', () => {
-                    this.plugin.settings.statsWarningsIncludeArcPoints = cb.checked;
+                    this.plugin.settings.excludeArcPointsFromWarnings = !cb.checked;
                     parent.empty();
                     this.renderWarnings(parent, allScenes);
                     void this.plugin.saveSettings();
@@ -2587,20 +2792,17 @@ export class StatsView extends ItemView {
             }
             // fork: acts of the selected volume only; with Arc Points hidden, their acts
             // do not count (the Validator adds the acts of the checked scenes itself)
-            const projectPath = this.sceneManager.activeProject?.filePath;
-            const definedActs = scopeActs(this.app, projectPath, includeArcPoints
-                ? this.sceneManager.getDefinedActs()
-                : this.sceneManager.activeProject?.definedActs ?? []);
-            // fork: with a volume selected, validate with cross-volume link partners
-            const projectScenes = this.sceneManager.getAllScenes().filter(sc => !sc.inactive && !sc.corkboardNote);
-            const adjusted = adjustOffPageWarnings( // fork: off page lines - no act gap warnings, unrealized stages instead
-                validateForScope(allScenes, projectScenes,
-                    sc => Validator.validate(sc, this.plugin.arcManager.getAll(), definedActs, {
-                        excludeArcPoints: !includeArcPoints,
-                        endpointScenes: projectScenes, // fork: plotline endings outside the checked scenes
-                    })), this.kmOffPage);
-            // fork: the off page notes list arc points (stages), so the arc points switch hides them too
-            const warnings = includeArcPoints ? adjusted : adjusted.filter(w => w.category !== 'Off page');
+            const project = this.sceneManager.activeProject;
+            const definedActs = scopeActs(this.app, project, excludeArcPoints
+                ? project?.definedActs ?? []
+                : this.sceneManager.getDefinedActs());
+            // fork: links into other volumes and to Arc Points are not "missing"
+            const wholeProject = this.sceneManager.getAllScenes().filter(sc => !sc.inactive && !sc.corkboardNote);
+            const warnings = adjustOffPageWarnings(validateForScope(allScenes, wholeProject,
+                sc => Validator.validate(sc, this.plugin.arcManager.getAll(), definedActs, {
+                    excludeArcPoints,
+                    endpointScenes: wholeProject, // plotline endings outside the checked scenes
+                })), this.offPageCoverage, !excludeArcPoints);
             if (warnings.length === 0) {
                 const ok = parent.createDiv('stats-ok');
                 const ic = ok.createSpan();
@@ -2657,7 +2859,7 @@ export class StatsView extends ItemView {
         }
     }
 
-    private renderWritingTrail(parent: HTMLElement, scenes: Scene[], currentWords: number, currentLabel = 'Current words'): void { // fork: label
+    private renderWritingTrail(parent: HTMLElement, scenes: Scene[], currentWords: number, wordsLabel = 'Current words'): void {
         const tracker = this.plugin.writingTracker;
         const history = tracker.getFullHistory();
         const changes = tracker.getFullChangeHistory();
@@ -2681,7 +2883,7 @@ export class StatsView extends ItemView {
         exportButton.addEventListener('click', () => this.exportWritingTrailCsv(dates, history, changes, revisions));
 
         const metrics = parent.createDiv('stats-writing-trail-metrics');
-        this.createStatCard(metrics, 'file-text', currentLabel, currentWords.toLocaleString()); // fork: label
+        this.createStatCard(metrics, 'file-text', wordsLabel, currentWords.toLocaleString());
         this.createStatCard(metrics, 'activity', 'Net tracked', (wordsAdded - wordsDeleted).toLocaleString());
         this.createStatCard(metrics, 'plus', 'Words added', wordsAdded.toLocaleString());
         this.createStatCard(metrics, 'minus', 'Words deleted', wordsDeleted.toLocaleString());
@@ -2813,7 +3015,7 @@ export class StatsView extends ItemView {
             const row = parent.createDiv('stats-folder-row');
             row.createSpan({ cls: 'stats-folder-label', text: folder });
             const bar = row.createDiv('stats-bar stats-bar-wide');
-            bar.createDiv('stats-bar-fill').setCssStyles({ width: `${value.words / maxWords * 100}%` });
+            applyStaticStyleClasses(bar.createDiv('stats-bar-fill'), [], { width: `${value.words / maxWords * 100}%` });
             row.createSpan({ text: `${value.words.toLocaleString()} words · ${value.documents} documents` });
         }
     }
@@ -2840,6 +3042,16 @@ export class StatsView extends ItemView {
     // ════════════════════════════════════════════════════
     //  Shared helpers
     // ════════════════════════════════════════════════════
+
+    private getScopedStatistics(excludeArcAnchor = false) {
+        const scenes = filterScenesByVolume(
+            this.app,
+            this.sceneManager.activeProject,
+            this.sceneManager.getAllScenes(),
+            false,
+        );
+        return this.sceneManager.queryService.getStatistics(excludeArcAnchor, scenes);
+    }
 
     private getSceneCountLabel(): 'Words' | 'Characters' {
         return this.plugin.settings.countUnit === 'chars' ? 'Characters' : 'Words';

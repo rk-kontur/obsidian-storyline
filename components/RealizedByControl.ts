@@ -1,76 +1,60 @@
-// ═══════════════════════════════════════════════════════
-//  Inspector control for Arc Point "realizedBy" (fork: storyline-km)
-// ═══════════════════════════════════════════════════════
-
-import { TFile } from 'obsidian';
+import { Setting } from 'obsidian';
 import type { App } from 'obsidian';
 import type { Scene } from '../models/Scene';
-import { readRealizedBy, REALIZED_BY_KEY, resolveRealizingScene } from '../utils/arcRealization';
-import { linkpathOf } from '../utils/linkKey';
+import type { SceneManager } from '../services/SceneManager';
+import { createRealizedByLink, resolveRealizingScene } from '../utils/arcRealization';
+import { runAsyncCallback } from '../utils/asyncCallback';
 
-async function writeRealizedBy(app: App, arc: Scene, target: Scene | undefined): Promise<void> {
-    const file = app.vault.getAbstractFileByPath(arc.filePath);
-    if (!(file instanceof TFile)) return;
-    await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-        delete fm.realized_by;
-        if (!target) { delete fm[REALIZED_BY_KEY]; return; }
-        const targetFile = app.vault.getAbstractFileByPath(target.filePath);
-        const linktext = targetFile instanceof TFile
-            ? app.metadataCache.fileToLinktext(targetFile, arc.filePath, true)
-            : (target.title || '');
-        fm[REALIZED_BY_KEY] = `[[${linktext}]]`;
-    });
-}
-
-/**
- * Renders "Realized [dropdown: not yet | scenes…]" next to the Arc point checkbox.
- * `container` is the Arc point row of the Inspector.
- * `getScenes` returns the candidate scenes (regular scenes of the project).
- */
 export function renderRealizedByControl(
     container: HTMLElement,
     app: App,
+    sceneManager: SceneManager,
     scene: Scene,
-    getScenes: () => Scene[],
-    onChanged?: () => void,
+    arcCheckbox: HTMLInputElement,
+    onChanged: () => void,
 ): void {
-    const row = container.createDiv('sl-km-realized-by');
-    const isArc = () => {
-        const cb = container.querySelector<HTMLInputElement>('#arc-anchor-toggle');
-        return cb ? cb.checked : !!scene.arcAnchor;
-    };
+    const row = container.createDiv('inspector-section inspector-realized-by');
+
     const render = () => {
         row.empty();
-        if (!isArc()) { row.hide(); return; }
+        if (!arcCheckbox.checked) {
+            row.hide();
+            return;
+        }
         row.show();
-        row.createSpan({ cls: 'sl-km-realized-by-label', text: 'Realized' });
 
-        const raw = readRealizedBy(app, scene);
-        const candidates = getScenes()
-            .filter(s => !s.arcAnchor && !s.corkboardNote && s.filePath !== scene.filePath)
-            .sort((a, b) => (Number(a.act) || 0) - (Number(b.act) || 0) || (a.sequence ?? 0) - (b.sequence ?? 0));
-        const current = raw ? resolveRealizingScene(app, scene, candidates) : undefined;
+        const candidates = sceneManager.getAllScenes()
+            .filter(candidate => !candidate.arcAnchor && !candidate.corkboardNote && candidate.filePath !== scene.filePath)
+            .sort((a, b) => (Number(a.act) || 0) - (Number(b.act) || 0)
+                || (a.sequence ?? 0) - (b.sequence ?? 0));
+        const current = resolveRealizingScene(app, scene, candidates);
+        const setting = new Setting(row).setName('Realized by')
+            .setDesc('Link this arc point to the scene that shows it happening.');
+        const select = setting.controlEl.createEl('select', { cls: 'dropdown' });
+        select.createEl('option', { text: 'Not yet', value: '' });
 
-        const select = row.createEl('select', { cls: 'dropdown sl-km-realized-by-select' });
-        // eslint-disable-next-line obsidianmd/ui/sentence-case -- reads as "Realized: not yet" after the label
-        select.createEl('option', { text: 'not yet', value: '' });
-        for (const c of candidates) {
-            const label = `${c.act !== undefined ? `${c.act}-` : ''}${c.sequence ?? ''} ${c.title || c.filePath}`.trim();
-            select.createEl('option', { text: label, value: c.filePath });
+        for (const candidate of candidates) {
+            const label = `${candidate.act !== undefined ? `${candidate.act}-` : ''}${candidate.sequence ?? ''} ${candidate.title || candidate.filePath}`.trim();
+            select.createEl('option', { text: label, value: candidate.filePath });
         }
-        // Link set by hand that does not resolve: keep it visible instead of silently showing "not yet"
-        if (raw && !current) {
-            select.createEl('option', { text: `${linkpathOf(raw)} (not found)`, value: '__raw__' });
+
+        if (scene.realizedBy && !current) {
+            select.createEl('option', { text: `${scene.realizedBy} (not found)`, value: '__missing__' });
+            select.value = '__missing__';
+        } else {
+            select.value = current?.filePath || '';
         }
-        select.value = current ? current.filePath : (raw ? '__raw__' : '');
-        select.addEventListener('keydown', (e: KeyboardEvent) => e.stopPropagation());
-        select.addEventListener('change', () => {
-            if (select.value === '__raw__') return;
-            const target = candidates.find(c => c.filePath === select.value);
-            void writeRealizedBy(app, scene, target).then(() => onChanged?.());
-        });
+
+        select.addEventListener('change', () => runAsyncCallback(async () => {
+            if (select.value === '__missing__') return;
+            const target = candidates.find(candidate => candidate.filePath === select.value);
+            const realizedBy = target ? createRealizedByLink(app, scene.filePath, target) : undefined;
+            await sceneManager.updateScene(scene.filePath, { realizedBy });
+            scene.realizedBy = realizedBy;
+            onChanged();
+        }));
     };
+
     render();
-    // Re-render when the Arc Point checkbox right above changes.
-    container.querySelector('#arc-anchor-toggle')?.addEventListener('change', () => window.setTimeout(render, 0));
+    arcCheckbox.addEventListener('change', render);
 }

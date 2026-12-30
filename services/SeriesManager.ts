@@ -2,6 +2,19 @@
 import { App, Notice, normalizePath } from 'obsidian';
 import type SceneCardsPlugin from '../main';
 import { SeriesMetadata, deriveProjectFoldersFromFilePath } from '../models/StoryLineProject';
+import type { StoryLineProject } from '../models/StoryLineProject';
+import { DEFAULT_STORYLINE_LOCALE, normalizeStoryLineLocale } from '../utils/locale';
+import { MetadataParser } from './MetadataParser';
+
+export interface SeriesBookSummary {
+    project: StoryLineProject;
+    scenes: number;
+    words: number;
+    characters: number;
+    acts: Set<string>;
+    chapters: Set<string>;
+    statuses: Map<string, number>;
+}
 
 /**
  * Manages series — groups of book projects sharing a common codex.
@@ -74,6 +87,66 @@ export class SeriesManager {
         const folder = this.getActiveSeriesFolder();
         if (!folder) return null;
         return this.loadSeriesMetadata(folder);
+    }
+
+    async getSeriesBookSummaries(
+        seriesFolder: string,
+        metadata: SeriesMetadata,
+    ): Promise<SeriesBookSummary[]> {
+        const projectsByFolder = new Map<string, StoryLineProject>();
+        for (const project of this.plugin.sceneManager.getProjects()) {
+            const baseFolder = deriveProjectFoldersFromFilePath(project.filePath).baseFolder;
+            const parentFolder = baseFolder.substring(0, baseFolder.lastIndexOf('/'));
+            if (normalizePath(parentFolder).toLowerCase() !== normalizePath(seriesFolder).toLowerCase()) continue;
+            const bookFolder = baseFolder.substring(baseFolder.lastIndexOf('/') + 1);
+            projectsByFolder.set(bookFolder.toLowerCase(), project);
+        }
+
+        const books: SeriesBookSummary[] = [];
+        for (const bookFolder of metadata.bookOrder) {
+            const project = projectsByFolder.get(bookFolder.toLowerCase());
+            if (project) books.push(await this.summarizeSeriesBook(project));
+        }
+        return books;
+    }
+
+    private async summarizeSeriesBook(project: StoryLineProject): Promise<SeriesBookSummary> {
+        const summary: SeriesBookSummary = {
+            project,
+            scenes: 0,
+            words: 0,
+            characters: 0,
+            acts: new Set(),
+            chapters: new Set(),
+            statuses: new Map(),
+        };
+        const prefix = `${normalizePath(project.sceneFolder)}/`;
+        const locale = project.locale
+            ? normalizeStoryLineLocale(project.locale)
+            : DEFAULT_STORYLINE_LOCALE;
+        const excludeArcPoints = this.plugin.settings.excludeArcAnchorFromWordcount ?? true;
+
+        for (const file of this.app.vault.getMarkdownFiles()) {
+            if (!file.path.startsWith(prefix)) continue;
+            const content = await this.app.vault.read(file);
+            const scene = MetadataParser.parseContent(content, file.path, locale);
+            if (!scene || scene.inactive || scene.corkboardNote) continue;
+
+            summary.scenes++;
+            const status = scene.status ?? 'unknown';
+            summary.statuses.set(status, (summary.statuses.get(status) ?? 0) + 1);
+            if (scene.act !== undefined && String(scene.act).trim()) {
+                summary.acts.add(String(scene.act).trim());
+            }
+            if (scene.chapter !== undefined && String(scene.chapter).trim()) {
+                summary.chapters.add(String(scene.chapter).trim());
+            }
+
+            if (excludeArcPoints && scene.arcAnchor) continue;
+            summary.words += scene.wordcount ?? 0;
+            summary.characters += scene.charcount ?? 0;
+        }
+        return summary;
     }
 
     /**
@@ -206,6 +279,7 @@ export class SeriesManager {
         await this.ensureFolder(seriesCodexFolder);
         await this.ensureFolder(normalizePath(`${seriesCodexFolder}/Characters`));
         await this.ensureFolder(normalizePath(`${seriesCodexFolder}/Locations`));
+        await this.ensureFolder(normalizePath(`${seriesFolder}/Research`));
 
         // Move book's codex entries to the shared series codex
         const bookCodexFolder = normalizePath(`${targetBookFolder}/Codex`);
@@ -294,6 +368,7 @@ export class SeriesManager {
         await this.ensureFolder(seriesCodexFolder);
         await this.ensureFolder(normalizePath(`${seriesCodexFolder}/Characters`));
         await this.ensureFolder(normalizePath(`${seriesCodexFolder}/Locations`));
+        await this.ensureFolder(normalizePath(`${seriesFolder}/Research`));
 
         const bookCodexFolder = normalizePath(`${targetBookFolder}/Codex`);
         if (await adapter.exists(bookCodexFolder)) {

@@ -1,101 +1,78 @@
-// ═══════════════════════════════════════════════════════
-//  Statistics for off page plotlines (fork: storyline-km)
-// ═══════════════════════════════════════════════════════
-//
-// Off page plotlines (offPageLines in the project file) carry stages that
-// happen in the background: character arcs, technology, politics, genre
-// conventions. Their Arc Points are "realized" when they are linked to the
-// scene that tells them (realizedBy). This module reports, per off page
-// line, how many stages already reach the text, and adjusts the Validator
-// warnings: gaps between acts are normal for such lines and are not
-// reported; unrealized stages are listed instead.
-
 import type { App } from 'obsidian';
 import type { Scene } from '../models/Scene';
+import type { ArcRecord } from '../services/ArcManager';
+import { normalizePlotlineName } from '../services/ArcManager';
 import type { PlotWarning } from '../services/Validator';
 import { resolveRealizingScene } from '../utils/arcRealization';
-import { normalizePlotlineTag } from '../utils/pageZones';
 
 export interface OffPageLineCoverage {
-    /** Display name: the scene tag as written, or the normalized entry if spelled several ways */
     line: string;
-    /** Raw scene tags that match this entry (the names the Validator uses) */
-    names: string[];
-    /** Arc Points on this line (within the current scope) */
+    scenes: number;
     stages: Scene[];
     realized: { arc: Scene; scene: Scene }[];
     open: Scene[];
-    /** Regular scenes on this line (an off page line may also hold scenes) */
-    scenes: number;
 }
 
 export function computeOffPageCoverage(
     app: App,
-    offPageLines: Set<string>,
+    arcs: readonly ArcRecord[],
     scopedScenes: Scene[],
     projectScenes: Scene[],
 ): OffPageLineCoverage[] {
-    if (offPageLines.size === 0) return [];
-    // Entries are normalized (pageZones); scene tags may be written by hand ("Mark")
-    const rawNames = new Map<string, Set<string>>();
-    for (const t of projectScenes.flatMap(s => s.tags ?? [])) {
-        const key = normalizePlotlineTag(t);
-        if (!rawNames.has(key)) rawNames.set(key, new Set());
-        rawNames.get(key)!.add(t);
-    }
-    // Ignore orphaned entries (hand-edited or left over): only lines that exist as a tag
-    const lines = [...offPageLines].filter(l => rawNames.has(l));
-    if (lines.length === 0) return [];
-    const targets = projectScenes.filter(s => !s.arcAnchor);
-    return lines.sort((a, b) => a.localeCompare(b)).map(key => {
-        const names = [...(rawNames.get(key) ?? [])];
-        const line = names.length === 1 ? names[0] : key;
-        const onLine = scopedScenes.filter(s => s.tags?.some(t => normalizePlotlineTag(t) === key));
-        const stages = onLine.filter(s => s.arcAnchor)
-            .sort((a, b) => (Number(a.act) || 0) - (Number(b.act) || 0) || (a.sequence ?? 0) - (b.sequence ?? 0));
-        const realized: { arc: Scene; scene: Scene }[] = [];
-        const open: Scene[] = [];
-        for (const arc of stages) {
-            const scene = resolveRealizingScene(app, arc, targets);
-            if (scene) realized.push({ arc, scene }); else open.push(arc);
-        }
-        return { line, names, stages, realized, open, scenes: onLine.length - stages.length };
-    });
+    const targets = projectScenes.filter(scene => !scene.arcAnchor && !scene.corkboardNote);
+    return arcs.filter(arc => arc.offPage === true)
+        .filter(arc => projectScenes.some(scene => scene.tags?.some(tag =>
+            normalizePlotlineName(tag) === normalizePlotlineName(arc.name))))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map(arc => {
+            const key = normalizePlotlineName(arc.name);
+            const onLine = scopedScenes.filter(scene => scene.tags?.some(tag => normalizePlotlineName(tag) === key));
+            const stages = onLine.filter(scene => scene.arcAnchor)
+                .sort((a, b) => (Number(a.act) || 0) - (Number(b.act) || 0)
+                    || (a.sequence ?? 0) - (b.sequence ?? 0));
+            const realized: OffPageLineCoverage['realized'] = [];
+            const open: Scene[] = [];
+            for (const stage of stages) {
+                const scene = resolveRealizingScene(app, stage, targets);
+                if (scene) realized.push({ arc: stage, scene });
+                else open.push(stage);
+            }
+            return { line: arc.name, scenes: onLine.length - stages.length, stages, realized, open };
+        });
 }
 
-/** Text for the overview card, e.g. "12 / 30". */
 export function offPageCardValue(coverage: OffPageLineCoverage[]): string {
-    const total = coverage.reduce((n, c) => n + c.stages.length, 0);
-    const done = coverage.reduce((n, c) => n + c.realized.length, 0);
-    return `${done} / ${total}`;
+    const total = coverage.reduce((count, line) => count + line.stages.length, 0);
+    const realized = coverage.reduce((count, line) => count + line.realized.length, 0);
+    return `${realized} / ${total}`;
 }
 
-/** Stage titles listed in one off page warning before "and N more". */
-const MAX_WARNING_TITLES = 5;
-
-/**
- * Validator warnings adjusted for off page lines: act gap warnings for these
- * lines are dropped, unrealized stages are reported per line instead.
- */
-export function adjustOffPageWarnings(warnings: PlotWarning[], coverage: OffPageLineCoverage[]): PlotWarning[] {
+export function adjustOffPageWarnings(
+    warnings: PlotWarning[],
+    coverage: OffPageLineCoverage[],
+    includeOpenStageWarnings = true,
+): PlotWarning[] {
     if (coverage.length === 0) return warnings;
-    const lines = coverage.flatMap(c => c.names);
-    const kept = warnings.filter(w => !(w.category === 'Plotlines' && lines.some(l => w.message.startsWith(`Plotline "${l}"`))));
-    for (const c of coverage) {
-        if (c.open.length === 0) continue;
-        const titles = c.open.slice(0, MAX_WARNING_TITLES).map(s => s.title || s.filePath);
-        const more = c.open.length - titles.length;
+    const lineNames = coverage.map(line => normalizePlotlineName(line.line));
+    const kept = warnings.filter(w => {
+        if (w.category !== 'Plotlines') return true;
+        const match = w.message.match(/^Plotline "([^"]+)"/);
+        return !match || !lineNames.includes(normalizePlotlineName(match[1]));
+    });
+    for (const line of coverage) {
+        if (!includeOpenStageWarnings || line.open.length === 0) continue;
+        const names = line.open.slice(0, 5).map(scene => scene.title || scene.filePath);
+        const more = line.open.length - names.length;
         kept.push({
             severity: 'info',
             category: 'Off page',
-            message: `Off page line "${c.line}": ${c.open.length} stage${c.open.length === 1 ? ' is' : 's are'} not yet told in a scene (${titles.join(', ')}${more > 0 ? ` and ${more} more` : ''})`,
-            scenePaths: c.open.map(s => s.filePath),
+            message: `Off page line "${line.line}": ${line.open.length} stage${line.open.length === 1 ? ' is' : 's are'} not yet told in a scene (${names.join(', ')}${more > 0 ? ` and ${more} more` : ''})`,
+            scenePaths: line.open.map(scene => scene.filePath),
         });
     }
     return kept;
 }
 
-/** "Off page coverage" section body. */
 export function renderOffPageCoverage(
     body: HTMLElement,
     coverage: OffPageLineCoverage[],
@@ -103,42 +80,40 @@ export function renderOffPageCoverage(
 ): void {
     body.createEl('p', {
         cls: 'stats-hint',
-        text: 'Stages (arc points) on off page lines and whether they are already told in a scene (link them in the inspector).',
+        text: 'Arc points on off-page plotlines and whether they are already told in a scene. Link a stage to its scene in the inspector.',
     });
-    for (const c of coverage) {
-        const block = body.createEl('details', { cls: 'sl-km-offpage-line' });
-        block.open = c.open.length > 0 && c.open.length <= 8;
-        const summary = block.createEl('summary');
-        summary.createSpan({ cls: 'sl-km-offpage-line-name', text: c.line });
-        const total = c.stages.length;
-        const pct = total ? Math.round((c.realized.length / total) * 100) : 0;
-        const bar = summary.createSpan('sl-km-volume-progress');
-        bar.createDiv('sl-km-volume-progress-fill').setCssStyles({ width: `${pct}%` });
+    for (const line of coverage) {
+        const details = body.createEl('details', { cls: 'off-page-coverage-line' });
+        details.open = line.open.length > 0 && line.open.length <= 8;
+        const summary = details.createEl('summary');
+        summary.createSpan({ cls: 'off-page-coverage-name', text: line.line });
+        const total = line.stages.length;
+        const percent = total ? Math.round((line.realized.length / total) * 100) : 0;
+        const bar = summary.createSpan({ cls: 'off-page-coverage-bar' });
+        bar.createSpan({ cls: 'off-page-coverage-fill' }).style.width = `${percent}%`;
         summary.createSpan({
-            cls: 'sl-km-muted',
-            text: total
-                ? ` ${c.realized.length} / ${total} realized${c.scenes ? ` · ${c.scenes} scene${c.scenes === 1 ? '' : 's'}` : ''}`
-                : ` no stages${c.scenes ? ` · ${c.scenes} scene${c.scenes === 1 ? '' : 's'}` : ''}`,
+            cls: 'off-page-coverage-count',
+            text: ` ${line.realized.length} / ${total} realized · ${line.scenes} scene${line.scenes === 1 ? '' : 's'}`,
         });
 
-        if (c.open.length) {
-            block.createDiv({ cls: 'sl-km-offpage-subhead', text: 'Not yet told' });
-            const ul = block.createEl('ul');
-            for (const arc of c.open) {
-                const a = ul.createEl('li').createEl('a', { text: arc.title || arc.filePath, href: '#' });
-                a.addEventListener('click', e => { e.preventDefault(); openScene(arc); });
+        if (line.open.length > 0) {
+            details.createDiv({ cls: 'off-page-coverage-subhead', text: 'Not yet told' });
+            const list = details.createEl('ul');
+            for (const stage of line.open) {
+                const link = list.createEl('li').createEl('a', { text: stage.title || stage.filePath, href: '#' });
+                link.addEventListener('click', event => { event.preventDefault(); openScene(stage); });
             }
         }
-        if (c.realized.length) {
-            block.createDiv({ cls: 'sl-km-offpage-subhead', text: 'Told in' });
-            const ul = block.createEl('ul');
-            for (const r of c.realized) {
-                const li = ul.createEl('li');
-                const a = li.createEl('a', { text: r.arc.title || r.arc.filePath, href: '#' });
-                a.addEventListener('click', e => { e.preventDefault(); openScene(r.arc); });
-                li.createSpan({ cls: 'sl-km-muted', text: ' → ' });
-                const b = li.createEl('a', { text: r.scene.title || r.scene.filePath, href: '#' });
-                b.addEventListener('click', e => { e.preventDefault(); openScene(r.scene); });
+        if (line.realized.length > 0) {
+            details.createDiv({ cls: 'off-page-coverage-subhead', text: 'Told in' });
+            const list = details.createEl('ul');
+            for (const item of line.realized) {
+                const row = list.createEl('li');
+                const stageLink = row.createEl('a', { text: item.arc.title || item.arc.filePath, href: '#' });
+                stageLink.addEventListener('click', event => { event.preventDefault(); openScene(item.arc); });
+                row.appendText(' → ');
+                const sceneLink = row.createEl('a', { text: item.scene.title || item.scene.filePath, href: '#' });
+                sceneLink.addEventListener('click', event => { event.preventDefault(); openScene(item.scene); });
             }
         }
     }

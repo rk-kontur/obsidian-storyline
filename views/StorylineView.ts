@@ -1,10 +1,5 @@
-/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
+/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 import { ButtonComponent, ItemView, Menu, MenuItem, Modal, Notice, Setting, TFile, TextComponent, WorkspaceLeaf } from 'obsidian';
-import { aliasRealizedColumns, drawRealizedLinks, removeRealizedStations, resolveRealizations, splitRealizedLanes } from '../utils/arcRealization';
-import { renderVolumeScopeSelect, scopeFilter } from '../utils/volumeScope';
-import { renderTagDeleteImpact, renderTagRenameImpact } from '../components/PlotlineDeleteImpact';
-import { addZoneMenuItem, attachZoneMenu, drawOffPageBand, getOffPageLines, isOffPage, orderByZone, renderOffPageLabelBand, renderZoneHeader, renderZoneListHeading, transferOffPage, ZONE_GAP } from '../utils/pageZones';
-import { drawSubwayVolumeMarker, getProjectVolumes, getVolumeForAct, setSubwayActLabel, VolumeDividerTracker } from '../utils/volumes';
 import * as obsidian from 'obsidian';
 import { Scene } from '../models/Scene';
 import { SceneManager } from '../services/SceneManager';
@@ -16,8 +11,18 @@ import { applyMobileClass } from '../components/MobileAdapter';
 import { enableDragToPan } from '../components/DragToPan';
 import { resolveTagColor, getPlotlineHSL, contrastTextColor } from '../settings';
 import { attachTooltip } from '../components/Tooltip';
-import { compareScenesByActChapter, getActDisplayLabel } from '../utils/actChapter';
+import {
+    compareScenesByActChapter,
+    getActDisplayLabelWithCustomLabel,
+    getActGroupKey,
+} from '../utils/actChapter';
 import { matchesArcScenePath, normalizePlotlineName } from '../services/ArcManager';
+import { runAsyncCallback } from '../utils/asyncCallback';
+import { applyStaticStyleClasses } from '../utils/staticStyles';
+import { filterScenesByVolume } from '../utils/volumeScope';
+import { aliasRealizedColumns, drawRealizedLinks, removeRealizedStations, resolveRealizations, splitRealizedLanes } from '../utils/realizedSubway'; // fork
+import { renderTagDeleteImpact, renderTagRenameImpact } from '../components/PlotlineDeleteImpact'; // fork
+import { drawSubwayVolumeMarker, projectVolumes, setSubwayActLabel, volumeForAct, VolumeDividerTracker } from '../utils/volumeBands'; // fork
 
 type SortMode = 'alpha' | 'scenes-desc' | 'scenes-asc' | 'reading-order';
 type PlotlineViewMode = 'list' | 'subway';
@@ -148,8 +153,6 @@ export class StorylineView extends ItemView {
             menu.showAtPosition({ x: e.clientX, y: e.clientY });
         });
 
-        renderVolumeScopeSelect(controls, this.plugin); // fork: shared volume scope
-
         // Arc Points filter toggle (All / Scenes / Arc Points)
         const arcFilterContainer = controls.createDiv('story-line-arc-filter');
         const arcModes: { value: 'all' | 'scenes' | 'arcPoints'; label: string }[] = [
@@ -267,14 +270,14 @@ export class StorylineView extends ItemView {
         const content = container.createDiv('story-line-storyline-content');
 
         const arcFilter = this.arcAnchorFilter === 'all' ? undefined : { arcAnchorFilter: this.arcAnchorFilter };
-        const allScenes = this.sceneManager.queryService.getFilteredScenes(
-            scopeFilter(this.app, this.sceneManager.activeProject?.filePath, arcFilter), // fork: volume scope
+        const scopedScenes = filterScenesByVolume(this.app, this.sceneManager.activeProject, this.sceneManager.queryService.getFilteredScenes(
+            arcFilter,
             { field: 'sequence', direction: 'asc' }
-        );
+        ));
         // Corkboard sticky notes are not story scenes — exclude them from
         // plotline grouping and the "Unassigned" bucket so they don't pollute
         // the plotline view or steal sequence slots in the display.
-        const scenes = allScenes.filter(s => !this.isCorkboardNoteScene(s));
+        const scenes = scopedScenes.filter(s => !this.isCorkboardNoteScene(s));
 
         // Group scenes by plotline tags
         const plotlines = this.groupByPlotline(scenes);
@@ -340,15 +343,25 @@ export class StorylineView extends ItemView {
             helpSpan.appendText(' delete. Click any scene to assign/remove it from plotlines.');
         }
 
-        // Render each plotline (fork: on page first, off page below with headings)
-        const listOffPage = getOffPageLines(this.app, this.sceneManager.activeProject?.filePath);
-        const listZoned = orderByZone(plotlineKeys, listOffPage);
-        listZoned.keys.forEach((plotline, i) => {
-            if (listZoned.split >= 0 && i === 0 && listZoned.split > 0) renderZoneListHeading(content, false);
-            if (i === listZoned.split) renderZoneListHeading(content, true);
+        const offPageNames = new Set(this.plugin.arcManager.getAll()
+            .filter(arc => arc.offPage === true)
+            .map(arc => normalizePlotlineName(arc.name)));
+        const onPageKeys = plotlineKeys.filter(plotline => !offPageNames.has(normalizePlotlineName(plotline)));
+        const offPageKeys = plotlineKeys.filter(plotline => offPageNames.has(normalizePlotlineName(plotline)));
+        const orderedPlotlineKeys = [...onPageKeys, ...offPageKeys];
+
+        // Render each plotline, grouping zones only when off-page lines exist.
+        for (let index = 0; index < orderedPlotlineKeys.length; index++) {
+            if (offPageKeys.length > 0 && index === 0 && onPageKeys.length > 0) {
+                content.createDiv({ cls: 'storyline-zone-heading', text: 'On page' });
+            }
+            if (offPageKeys.length > 0 && index === onPageKeys.length) {
+                content.createDiv({ cls: 'storyline-zone-heading is-off-page', text: 'Off page' });
+            }
+            const plotline = orderedPlotlineKeys[index];
             const plotScenes = plotlines.get(plotline) || [];
             this.renderPlotline(content, plotline, plotScenes, scenes);
-        });
+        }
 
         // Unassigned scenes
         const unassigned = scenes.filter(s => !s.tags || s.tags.length === 0);
@@ -405,16 +418,17 @@ export class StorylineView extends ItemView {
             this.renderListView(content, scenes, plotlines, plotlineKeys);
             return;
         }
-        // fork: on page lines first, off page lines below in their own band
-        const projectPath = this.sceneManager.activeProject?.filePath;
-        const offPageLines = getOffPageLines(this.app, projectPath);
-        const zoned = orderByZone(plotlineKeys, offPageLines);
-        plotlineKeys = zoned.keys;
-        const zoneSplit = zoned.split;
-        const zoneGap = zoneSplit >= 0 ? ZONE_GAP : 0;
 
         const tagColors = this.plugin.settings.tagColors || {};
         const scheme = this.plugin.settings.colorScheme;
+        const offPageNames = new Set(this.plugin.arcManager.getAll()
+            .filter(arc => arc.offPage === true)
+            .map(arc => normalizePlotlineName(arc.name)));
+        const onPageKeys = plotlineKeys.filter(plotline => !offPageNames.has(normalizePlotlineName(plotline)));
+        const offPageKeys = plotlineKeys.filter(plotline => offPageNames.has(normalizePlotlineName(plotline)));
+        const stableColorOrder = this.sceneManager.queryService.getAllTags().sort((a, b) => a.localeCompare(b));
+        const zoneSplit = offPageKeys.length > 0 ? onPageKeys.length : -1;
+        plotlineKeys = [...onPageKeys, ...offPageKeys];
 
         // ── Layout constants ──
         const NODE_RADIUS = 10;
@@ -442,7 +456,7 @@ export class StorylineView extends ItemView {
         // Sort by act → chapter → sequence so e.g. "01-01-02" comes before "01-02-01".
         // Sorting by sequence alone caused chapter nesting to be ignored (issue #96).
         orderedScenes.sort((a, b) => compareScenesByActChapter(a, b, (x, y) => (x.sequence ?? 0) - (y.sequence ?? 0)));
-        // Arc Points with `realizedBy` share the station of their realizing scene (fork)
+        // fork: Arc Points with `realizedBy` share the station of their realizing scene
         const realizations = resolveRealizations(this.app, orderedScenes);
         removeRealizedStations(orderedScenes, realizations);
 
@@ -453,72 +467,68 @@ export class StorylineView extends ItemView {
 
         const colOf = new Map<string, number>();
         orderedScenes.forEach((s, i) => colOf.set(s.filePath, i));
-        const realizedLaneScene = aliasRealizedColumns(colOf, realizations);
+        const realizedLaneScene = aliasRealizedColumns(colOf, realizations); // fork
 
         const numCols = orderedScenes.length;
         const numLanes = plotlineKeys.length;
 
         const hslAdj = getPlotlineHSL(this.plugin.settings);
-        // Colour index comes from ALL tags (sorted), not from the currently
-        // visible lanes, so filtering (e.g. Arc Points) or hiding plotlines
-        // does not shift colours. Matches SceneCard / Plotgrid / Navigator.
-        const allTagsSorted = this.sceneManager.queryService.getAllTags();
-        const stableTagIdx = (tag: string): number => Math.max(0, allTagsSorted.indexOf(tag));
-        const laneColor = (_idx: number, plotline: string): string =>
-            resolveTagColor(plotline, stableTagIdx(plotline), scheme, tagColors, hslAdj);
+        const laneColor = (idx: number, plotline: string): string =>
+            resolveTagColor(plotline, Math.max(0, stableColorOrder.indexOf(plotline)), scheme, tagColors, hslAdj);
 
         // ── SVG dimensions ──
         const svgWidth = TRACK_LEFT + numCols * SCENE_SPACING + 60;
-        const trackBottom = TOP_MARGIN + numLanes * LANE_HEIGHT + zoneGap;
+        const trackBottom = TOP_MARGIN + numLanes * LANE_HEIGHT;
         const svgHeight = trackBottom + 30;
 
         const wrapper = content.createDiv('subway-map-wrapper');
-        wrapper.setCssStyles({
-            overflowX: 'auto',
-            overflowY: 'auto',
-            padding: '12px 0',
-            position: 'relative',
-        });
+        applyStaticStyleClasses(wrapper, [{ property: "overflow-x", className: "sl-generated-style-overflow-x-auto" }, { property: "overflow-y", className: "sl-generated-style-overflow-y-auto" }, { property: "padding", className: "sl-generated-style-padding-12px-0" }, { property: "position", className: "sl-generated-style-position-relative" }]);
 
         // Enable drag-to-pan
         enableDragToPan(wrapper);
 
         // ── Sticky label column (stays visible when scrolling right) ──
         const labelCol = wrapper.createDiv('subway-label-col');
-        labelCol.setCssStyles({
-            position: 'sticky',
-            left: '0',
-            width: `${TRACK_LEFT}px`,
-            height: `${svgHeight}px`,
-            zIndex: '2',
-            pointerEvents: 'none',
-            background: 'var(--background-primary)',
-            flexShrink: '0',
-        });
+        applyStaticStyleClasses(labelCol, [{ property: "position", className: "sl-generated-style-position-sticky" }, { property: "left", className: "sl-generated-style-left-0" }, { property: "z-index", className: "sl-generated-style-z-index-2" }, { property: "pointer-events", className: "sl-generated-style-pointer-events-none" }, { property: "background", className: "sl-generated-style-background-var-background-primary" }, { property: "flex-shrink", className: "sl-generated-style-flex-shrink-0" }], { width: `${TRACK_LEFT}px`, height: `${svgHeight}px` });
+
+        if (zoneSplit >= 0) {
+            const bandTop = TOP_MARGIN + zoneSplit * LANE_HEIGHT - 14;
+            const bandHeight = trackBottom - bandTop + 10;
+            const labelBand = labelCol.createDiv('subway-offpage-label-band');
+            applyStaticStyleClasses(labelBand, [{ property: "position", className: "sl-generated-style-position-absolute" }, { property: "left", className: "sl-generated-style-left-0" }, { property: "right", className: "sl-generated-style-right-0" }], { top: `${bandTop}px`, height: `${bandHeight}px` });
+            if (zoneSplit > 0) {
+                labelCol.createDiv({ cls: 'subway-zone-header', text: 'On page' })
+                    .setCssStyles({ top: `${TOP_MARGIN - 28}px` });
+            }
+            labelCol.createDiv({ cls: 'subway-zone-header is-off-page', text: 'Off page' })
+                .setCssStyles({ top: `${bandTop + 3}px` });
+        }
 
         const svgNS = 'http://www.w3.org/2000/svg';
         const svg = activeDocument.createElementNS(svgNS, 'svg');
         svg.setAttribute('width', String(svgWidth));
         svg.setAttribute('height', String(svgHeight));
         svg.setAttribute('viewBox', `0 0 ${svgWidth} ${svgHeight}`);
-        svg.setCssStyles({ minWidth: `${svgWidth}px` });
+        applyStaticStyleClasses(svg, [], { minWidth: `${svgWidth}px` });
         // Pull SVG up so it overlaps the label column
-        svg.setCssStyles({ marginTop: `-${svgHeight}px` });
+        applyStaticStyleClasses(svg, [], { marginTop: `-${svgHeight}px` });
         wrapper.appendChild(svg);
+
+        if (zoneSplit >= 0) {
+            const bandTop = TOP_MARGIN + zoneSplit * LANE_HEIGHT - 14;
+            const band = activeDocument.createElementNS(svgNS, 'rect');
+            band.setAttribute('x', '0');
+            band.setAttribute('y', String(bandTop));
+            band.setAttribute('width', String(svgWidth));
+            band.setAttribute('height', String(trackBottom - bandTop + 10));
+            band.setAttribute('fill', 'var(--background-secondary-alt)');
+            band.setAttribute('opacity', '0.35');
+            svg.insertBefore(band, svg.firstChild);
+        }
 
         const colX = (col: number) => TRACK_LEFT + col * SCENE_SPACING + SCENE_SPACING / 2;
         // Track Y sits in the upper portion of the lane
-        const laneY = (lane: number) => TOP_MARGIN + lane * LANE_HEIGHT + LANE_TRACK / 2
-            + (zoneSplit >= 0 && lane >= zoneSplit ? zoneGap : 0);
-
-        // fork: tinted off page band + zone headers in the name column
-        if (zoneSplit >= 0) {
-            const bandTop = TOP_MARGIN + zoneSplit * LANE_HEIGHT + 4;
-            drawOffPageBand(svg, activeDocument, bandTop, trackBottom - bandTop + 10, svgWidth);
-            renderOffPageLabelBand(labelCol, bandTop, trackBottom - bandTop + 10);
-            if (zoneSplit > 0) renderZoneHeader(labelCol, 'ON PAGE', TOP_MARGIN - 22, LABEL_LEFT, false);
-            renderZoneHeader(labelCol, 'OFF PAGE', bandTop + 10, LABEL_LEFT, true);
-        }
+        const laneY = (lane: number) => TOP_MARGIN + lane * LANE_HEIGHT + LANE_TRACK / 2;
 
         // ── Build plotline → columns map ──
         const plotlineCols = new Map<string, number[]>();
@@ -550,9 +560,8 @@ export class StorylineView extends ItemView {
             acts.get(act)!.push(col);
         });
 
-        const subwayVolumes = getProjectVolumes(this.app, this.sceneManager.activeProject?.filePath);
-        // fork: volume lines follow the column order (no-act and non-numeric acts come last there,
-        // although upstream groups them with act 0): a line where a volume starts or its band ends
+        // fork: volume lines follow the column order: a line where a volume starts or its band ends
+        const subwayVolumes = projectVolumes(this.sceneManager.activeProject);
         const volumeTracker = new VolumeDividerTracker(subwayVolumes, { bandEnd: true });
         const volumeLineCols = new Set<number>();
         orderedScenes.forEach((s, col) => {
@@ -562,6 +571,7 @@ export class StorylineView extends ItemView {
             }
         });
         const actEntries = [...acts.entries()].sort((a, b) => a[0] - b[0]);
+        const actLabels = this.sceneManager.getActLabels();
         for (let ai = 0; ai < actEntries.length; ai++) {
             const [actNum, cols] = actEntries[ai];
             const minCol = Math.min(...cols);
@@ -576,9 +586,9 @@ export class StorylineView extends ItemView {
             actLabel.setAttribute('font-size', '16');
             actLabel.setAttribute('font-weight', '700');
             actLabel.setAttribute('fill', 'var(--text-muted)');
-            // fork: "VOLUME 1 ACT 1" when the act belongs to a volume; wrapped / shortened if wider than the act
             svg.appendChild(actLabel);
-            setSubwayActLabel(actLabel, activeDocument, { volumeTitle: getVolumeForAct(subwayVolumes, actNum)?.title, actLabel: getActDisplayLabel(actNum), maxWidth: (maxCol - minCol + 1) * SCENE_SPACING - 16, fontSize: 16, lineHeight: 18 });
+            // fork: "VOLUME 1 ACT 1" when the act belongs to a volume; wrapped / shortened if wider than the act
+            setSubwayActLabel(actLabel, activeDocument, { volumeTitle: volumeForAct(subwayVolumes, actNum)?.title, actLabel: getActDisplayLabelWithCustomLabel(actNum, actLabels), maxWidth: (maxCol - minCol + 1) * SCENE_SPACING - 16, fontSize: 16, lineHeight: 18 });
 
             // Vertical divider line before this act group (clear, visible)
             if (ai > 0 && !volumeLineCols.has(minCol)) { // fork: no dashed line where a volume line is drawn
@@ -605,18 +615,14 @@ export class StorylineView extends ItemView {
 
             // Plotline label in the sticky HTML column
             const lblDiv = labelCol.createDiv('subway-lane-label');
-            lblDiv.setCssStyles({
-                position: 'absolute',
-                left: `${LABEL_LEFT}px`,
-                top: `${y - 8}px`,
-                fontSize: '15px',
-                fontWeight: '700',
-                color: color,
-                whiteSpace: 'nowrap',
-                fontFamily: 'var(--font-interface)',
-            });
+            applyStaticStyleClasses(lblDiv, [{ property: "position", className: "sl-generated-style-position-absolute" }, { property: "font-size", className: "sl-generated-style-font-size-15px" }, { property: "font-weight", className: "sl-generated-style-font-weight-700" }, { property: "white-space", className: "sl-generated-style-white-space-nowrap" }, { property: "font-family", className: "sl-generated-style-font-family-var-font-interface" }, { property: "pointer-events", className: "sl-generated-style-pointer-events-auto" }], { left: `${LABEL_LEFT}px`, top: `${y - 8}px`, color: color });
             lblDiv.textContent = this.formatPlotlineName(pk);
-            attachZoneMenu(lblDiv, this.app, projectPath, pk, isOffPage(offPageLines, pk), () => this.refresh()); // fork: on / off page
+            lblDiv.addEventListener('contextmenu', event => {
+                event.preventDefault();
+                const menu = new Menu();
+                this.addOffPageMenuItem(menu, pk);
+                menu.showAtMouseEvent(event);
+            });
 
             if (cols.length === 0) continue;
 
@@ -638,7 +644,7 @@ export class StorylineView extends ItemView {
 
         // ── Shared-scene connectors ──
         for (const [col, stationLanes] of sceneToLanes) {
-            // Realized Arc Points join with a dashed link, not the solid connector (fork)
+            // fork: realized Arc Points join with a dashed link, not the solid connector
             const { lanes, arcLanes } = splitRealizedLanes(stationLanes, col, plotlineKeys, realizedLaneScene);
             drawRealizedLinks(svg, activeDocument, { x: colX(col), lanes, arcLanes, laneY, color: l => laneColor(l, plotlineKeys[l]) });
             if (lanes.length <= 1) continue;
@@ -692,7 +698,7 @@ export class StorylineView extends ItemView {
 
             for (const col of cols) {
                 const x = colX(col);
-                const scene = realizedLaneScene.get(`${normalizePlotlineName(pk)}|${col}`) ?? orderedScenes[col];
+                const scene = realizedLaneScene.get(`${normalizePlotlineName(pk)}|${col}`) ?? orderedScenes[col]; // fork
 
                 // Node shape: diamond for Arc Points, circle for regular scenes
                 const isArcPoint = !!scene.arcAnchor;
@@ -706,7 +712,7 @@ export class StorylineView extends ItemView {
                     diamond.setAttribute('stroke', color);
                     diamond.setAttribute('stroke-width', '2');
                     diamond.setAttribute('opacity', '0.9');
-                    diamond.setCssStyles({ cursor: 'pointer' });
+                    applyStaticStyleClasses(diamond, [{ property: "cursor", className: "sl-generated-style-cursor-pointer" }]);
                     svg.appendChild(diamond);
                     nodeEl = diamond;
                 } else {
@@ -718,7 +724,7 @@ export class StorylineView extends ItemView {
                     circle.setAttribute('fill', 'var(--background-primary)');
                     circle.setAttribute('stroke', color);
                     circle.setAttribute('stroke-width', '3.5');
-                    circle.setCssStyles({ cursor: 'pointer' });
+                    applyStaticStyleClasses(circle, [{ property: "cursor", className: "sl-generated-style-cursor-pointer" }]);
                     svg.appendChild(circle);
                     nodeEl = circle;
                 }
@@ -759,9 +765,9 @@ export class StorylineView extends ItemView {
                 sceneLabel.setAttribute('font-size', '11');
                 sceneLabel.setAttribute('font-weight', '600');
                 sceneLabel.setAttribute('fill', 'var(--text-normal)');
-                sceneLabel.setCssStyles({ cursor: 'pointer' });
+                applyStaticStyleClasses(sceneLabel, [{ property: "cursor", className: "sl-generated-style-cursor-pointer" }]);
                 sceneLabel.textContent = labelText;
-                sceneLabel.addEventListener('click', () => this.openScene(scene));
+                sceneLabel.addEventListener('click', () => runAsyncCallback(() => this.openScene(scene)));
                 svg.appendChild(sceneLabel);
 
                 // ── Tag pills below scene title ──
@@ -776,7 +782,7 @@ export class StorylineView extends ItemView {
                     let px = x - totalWidth / 2;
 
                     for (const { tag, width } of pillData) {
-                        const pillColor = resolveTagColor(tag, stableTagIdx(tag), scheme, tagColors, hslAdj);
+                        const pillColor = laneColor(0, tag); // fork: same colour as the plotline's track
                         const rect = activeDocument.createElementNS(svgNS, 'rect');
                         rect.setAttribute('x', String(px));
                         rect.setAttribute('y', String(pillY - 8));
@@ -829,14 +835,15 @@ export class StorylineView extends ItemView {
         const section = container.createDiv('storyline-section');
         const tagColors = this.plugin.settings.tagColors || {};
         const scheme = this.plugin.settings.colorScheme;
-        // Stable colour index across all tags (see subway laneColor).
-        const plotlineIdx = this.sceneManager.queryService.getAllTags().indexOf(plotline);
+        const stableColorOrder = this.sceneManager.queryService.getAllTags()
+            .sort((left, right) => left.localeCompare(right));
+        const plotlineIdx = stableColorOrder.indexOf(plotline);
         const plotlineColor = resolveTagColor(plotline, Math.max(0, plotlineIdx), scheme, tagColors, getPlotlineHSL(this.plugin.settings));
 
         // Collapsible header
         const header = section.createDiv('storyline-header');
         if (plotlineColor) {
-            header.setCssStyles({ borderLeftColor: plotlineColor });
+            applyStaticStyleClasses(header, [], { borderLeftColor: plotlineColor });
         }
         const toggle = header.createSpan({ cls: 'storyline-toggle', text: '▼ ' });
         header.createSpan({
@@ -849,20 +856,16 @@ export class StorylineView extends ItemView {
 
         // Color picker button
         const colorBtn = actions.createEl('button', {
-            cls: 'clickable-icon storyline-action-btn',
+            cls: 'clickable-icon storyline-action-btn storyline-color-btn',
             attr: { 'aria-label': 'Change plotline color', title: 'Change color' }
         });
         const colorIcon = colorBtn.createSpan();
         obsidian.setIcon(colorIcon, 'palette');
         // Hidden native color input
-        const colorInput = colorBtn.createEl('input', { type: 'color' }) as HTMLInputElement;
-        colorInput.setCssStyles({
-            position: 'absolute',
-            width: '0',
-            height: '0',
-            opacity: '0',
-            overflow: 'hidden',
-        });
+        const colorInput = colorBtn.createEl('input', {
+            type: 'color',
+            cls: 'storyline-color-input',
+        }) as HTMLInputElement;
         colorInput.value = plotlineColor || '#888888';
         colorBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -874,12 +877,12 @@ export class StorylineView extends ItemView {
         // mid-edit, making the picker close immediately. Now `input` only
         // persists the value without re-rendering; `change` (fires when the
         // picker is dismissed / committed) triggers the full refresh.
-        colorInput.addEventListener('input', async (e) => {
+        colorInput.addEventListener('input',  (e) => runAsyncCallback(async () => {
             const newColor = (e.target as HTMLInputElement).value;
             this.plugin.settings.tagColors[plotline] = newColor;
             await this.plugin.saveSettings();
-        });
-        colorInput.addEventListener('change', async () => {
+        }));
+        colorInput.addEventListener('change',  () => runAsyncCallback(async () => {
             try {
                 await this.plugin.arcManager.updateMetadata(
                     plotline,
@@ -890,7 +893,7 @@ export class StorylineView extends ItemView {
                 new Notice('Could not save plotline color to arcs.json.');
             }
             this.refresh();
-        });
+        }));
 
         // Rename button
         const renameBtn = actions.createEl('button', {
@@ -937,7 +940,7 @@ export class StorylineView extends ItemView {
         obsidian.setIcon(deleteIcon, 'trash-2');
         deleteBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            this.confirmDeletePlotline(plotline, scenes.length);
+            this.confirmDeletePlotline(plotline);
         });
 
         // Right-click context menu
@@ -971,12 +974,13 @@ export class StorylineView extends ItemView {
                     .setIcon('plus')
                     .onClick(() => this.openAddSceneToPlotlineModal(plotline, scenes, allScenes));
             });
-            addZoneMenuItem(menu, this.app, this.sceneManager.activeProject?.filePath, plotline, () => this.refresh()); // fork: on / off page
+            menu.addSeparator();
+            this.addOffPageMenuItem(menu, plotline);
             menu.addSeparator();
             menu.addItem((item: MenuItem) => {
                 item.setTitle('Delete plotline')
                     .setIcon('trash-2')
-                    .onClick(() => this.confirmDeletePlotline(plotline, scenes.length));
+                    .onClick(() => this.confirmDeletePlotline(plotline));
             });
             menu.showAtPosition({ x: e.clientX, y: e.clientY });
         });
@@ -987,13 +991,7 @@ export class StorylineView extends ItemView {
         const desc = this.plugin.settings.plotlineDescriptions?.[plotline];
         if (desc && desc.trim().length > 0) {
             const descEl = body.createDiv('plotline-description');
-            descEl.setCssStyles({
-                fontStyle: 'italic',
-                color: 'var(--text-muted)',
-                fontSize: 'var(--font-ui-small)',
-                marginBottom: '8px',
-                whiteSpace: 'pre-wrap',
-            });
+            applyStaticStyleClasses(descEl, [{ property: "font-style", className: "sl-generated-style-font-style-italic" }, { property: "color", className: "sl-generated-style-color-var-text-muted" }, { property: "font-size", className: "sl-generated-style-font-size-var-font-ui-small" }, { property: "margin-bottom", className: "sl-generated-style-margin-bottom-8px" }, { property: "white-space", className: "sl-generated-style-white-space-pre-wrap" }]);
             descEl.textContent = desc.trim();
         }
 
@@ -1008,8 +1006,11 @@ export class StorylineView extends ItemView {
             attr: { 'aria-label': `Ending scene for ${plotline}` },
         });
         endingSelect.createEl('option', { value: '', text: 'Active' });
+        const endingActLabels = this.sceneManager.getActLabels();
         for (const scene of taggedScenes) {
-            const act = scene.act !== undefined ? `${getActDisplayLabel(scene.act)} · ` : '';
+            const act = scene.act !== undefined
+                ? `${getActDisplayLabelWithCustomLabel(scene.act, endingActLabels)} · `
+                : '';
             const sequence = scene.sequence !== undefined ? `${scene.sequence}. ` : '';
             endingSelect.createEl('option', {
                 value: scene.filePath,
@@ -1038,16 +1039,27 @@ export class StorylineView extends ItemView {
         });
 
         // Group scenes by act for visual flow
-        const actGroups = new Map<string, Scene[]>();
+        const actGroups = new Map<string, { label: string; scenes: Scene[] }>();
+        const actLabels = this.sceneManager.getActLabels();
         for (const scene of scenes) {
-            const actKey = scene.act !== undefined ? getActDisplayLabel(scene.act) : 'No Act';
-            if (!actGroups.has(actKey)) actGroups.set(actKey, []);
-            actGroups.get(actKey)!.push(scene);
+            const hasAct = scene.act !== undefined && scene.act !== null && scene.act !== '';
+            const actKey = getActGroupKey(scene.act);
+            let group = actGroups.get(actKey);
+            if (!group) {
+                group = {
+                    label: hasAct
+                        ? getActDisplayLabelWithCustomLabel(scene.act, actLabels)
+                        : 'No Act',
+                    scenes: [],
+                };
+                actGroups.set(actKey, group);
+            }
+            group.scenes.push(scene);
         }
 
-        if (actGroups.size > 1 || (actGroups.size === 1 && !actGroups.has('No Act'))) {
+        if (actGroups.size > 1 || (actGroups.size === 1 && !actGroups.has(getActGroupKey(undefined)))) {
             // Show scenes grouped by act with a visual flow
-            for (const [actLabel, actScenes] of actGroups) {
+            for (const { label: actLabel, scenes: actScenes } of actGroups.values()) {
                 const actGroup = body.createDiv('plotline-act-group');
                 actGroup.createSpan({ cls: 'plotline-act-label', text: actLabel });
                 const flow = actGroup.createDiv('storyline-flow');
@@ -1080,18 +1092,29 @@ export class StorylineView extends ItemView {
         // Mini progress bar
         const bar = summary.createDiv('plotline-progress-bar');
         const fill = bar.createDiv('plotline-progress-fill');
-        fill.setCssStyles({ width: `${pct}%` });
+        applyStaticStyleClasses(fill, [], { width: `${pct}%` });
         if (plotlineColor) {
-            fill.setCssStyles({ backgroundColor: plotlineColor });
+            applyStaticStyleClasses(fill, [], { backgroundColor: plotlineColor });
         }
 
         // Toggle collapse
         let collapsed = false;
         header.addEventListener('click', () => {
             collapsed = !collapsed;
-            body.setCssStyles({ display: collapsed ? 'none' : 'block' });
+            applyStaticStyleClasses(body, [], { display: collapsed ? 'none' : 'block' });
             toggle.textContent = collapsed ? '▶ ' : '▼ ';
         });
+    }
+
+    private addOffPageMenuItem(menu: Menu, plotline: string): void {
+        const isOffPage = this.plugin.arcManager.getByName(plotline)?.offPage === true;
+        menu.addItem(item => item
+            .setTitle(isOffPage ? 'Move to on page' : 'Move to off page')
+            .setIcon(isOffPage ? 'arrow-up' : 'arrow-down')
+            .onClick(() => runAsyncCallback(async () => {
+                await this.plugin.arcManager.setOffPage(plotline, !isOffPage);
+                this.refresh();
+            })));
     }
 
     private renderSceneNode(
@@ -1121,10 +1144,7 @@ export class StorylineView extends ItemView {
             scene.tags.forEach(tag => {
                 const badge = tagsEl.createSpan({ cls: 'storyline-tag-badge', text: tag });
                 const badgeColor = resolveTagColor(tag, Math.max(0, allTagsSorted.indexOf(tag)), scheme, tagColors, getPlotlineHSL(this.plugin.settings));
-                badge.setCssStyles({
-                    backgroundColor: badgeColor,
-                    color: contrastTextColor(badgeColor),
-                });
+                applyStaticStyleClasses(badge, [], { backgroundColor: badgeColor, color: contrastTextColor(badgeColor) });
             });
         }
 
@@ -1189,8 +1209,9 @@ export class StorylineView extends ItemView {
                 text.setValue(plotline);
                 text.onChange((v: string) => (newName = v));
             });
+
         // fork: the tag is renamed project-wide; show the impact per volume
-        renderTagRenameImpact(modal.contentEl, this.app, this.sceneManager.activeProject?.filePath, this.sceneManager.getAllScenes(), plotline);
+        renderTagRenameImpact(modal.contentEl, this.app, this.sceneManager.activeProject, this.sceneManager.getAllScenes(), plotline);
 
         new Setting(modal.contentEl)
             .addButton((btn: ButtonComponent) => {
@@ -1201,7 +1222,17 @@ export class StorylineView extends ItemView {
                         return;
                     }
                     const count = await this.sceneManager.renameTag(plotline, slug);
-                    await transferOffPage(this.app, this.sceneManager.activeProject?.filePath, plotline, slug); // fork: keep off page status
+                    let settingsChanged = false;
+                    const colors = this.plugin.settings.tagColors || {};
+                    const sourceColorKey = Object.keys(colors)
+                        .find(name => normalizePlotlineName(name) === normalizePlotlineName(plotline));
+                    const destinationColorKey = Object.keys(colors)
+                        .find(name => normalizePlotlineName(name) === normalizePlotlineName(slug) && name !== sourceColorKey);
+                    if (sourceColorKey && sourceColorKey !== slug) {
+                        if (!destinationColorKey) colors[slug] = colors[sourceColorKey];
+                        delete colors[sourceColorKey];
+                        settingsChanged = true;
+                    }
                     // Carry over the description to the new tag name
                     const descriptions = this.plugin.settings.plotlineDescriptions || {};
                     const sourceKey = Object.keys(descriptions)
@@ -1214,8 +1245,9 @@ export class StorylineView extends ItemView {
                             descriptions[slug] = sourceDescription;
                         }
                         if (sourceKey !== slug) delete descriptions[sourceKey!];
-                        await this.plugin.saveSettings();
+                        settingsChanged = true;
                     }
+                    if (settingsChanged) await this.plugin.saveSettings();
                     try {
                         await this.plugin.arcManager.renamePlotline(plotline, slug);
                     } catch {
@@ -1240,7 +1272,7 @@ export class StorylineView extends ItemView {
             .setName('Description / notes')
             .setDesc('A short note reminding you what this plotline is supposed to do. Shown under the plotline header in list view.');
         const ta = setting.controlEl.createEl('textarea') as HTMLTextAreaElement;
-        ta.setCssStyles({ width: '100%', minHeight: '120px', resize: 'vertical' });
+        applyStaticStyleClasses(ta, [{ property: "width", className: "sl-generated-style-width-100" }, { property: "min-height", className: "sl-generated-style-min-height-120px" }, { property: "resize", className: "sl-generated-style-resize-vertical" }]);
         ta.value = desc;
         ta.addEventListener('input', () => (desc = ta.value));
 
@@ -1281,11 +1313,11 @@ export class StorylineView extends ItemView {
 
     // ── Delete ─────────────────────────────────────────────
 
-    private confirmDeletePlotline(plotline: string, sceneCount: number): void {
+    private confirmDeletePlotline(plotline: string): void {
         const modal = new Modal(this.app);
         modal.titleEl.setText('Delete plotline');
         // fork: the tag is removed project-wide; show the real impact per volume
-        renderTagDeleteImpact(modal.contentEl, this.app, this.sceneManager.activeProject?.filePath, this.sceneManager.getAllScenes(), plotline, sceneCount);
+        renderTagDeleteImpact(modal.contentEl, this.app, this.sceneManager.activeProject, this.sceneManager.getAllScenes(), plotline);
 
         new Setting(modal.contentEl)
             .addButton((btn: ButtonComponent) => {
@@ -1294,11 +1326,21 @@ export class StorylineView extends ItemView {
             .addButton((btn: ButtonComponent) => {
                 btn.setButtonText('Delete').setClass('mod-warning').onClick(async () => {
                     const count = await this.sceneManager.deleteTag(plotline);
-                    await transferOffPage(this.app, this.sceneManager.activeProject?.filePath, plotline, null); // fork: drop off page entry
                     await this.plugin.arcManager.deletePlotline(plotline);
-                    // Also remove any stored description for the deleted plotline
-                    if (this.plugin.settings.plotlineDescriptions?.[plotline]) {
-                        delete this.plugin.settings.plotlineDescriptions[plotline];
+                    const descriptionKey = Object.keys(this.plugin.settings.plotlineDescriptions || {})
+                        .find(name => normalizePlotlineName(name) === normalizePlotlineName(plotline));
+                    const colorKey = Object.keys(this.plugin.settings.tagColors || {})
+                        .find(name => normalizePlotlineName(name) === normalizePlotlineName(plotline));
+                    let settingsChanged = false;
+                    if (descriptionKey) {
+                        delete this.plugin.settings.plotlineDescriptions[descriptionKey];
+                        settingsChanged = true;
+                    }
+                    if (colorKey) {
+                        delete this.plugin.settings.tagColors[colorKey];
+                        settingsChanged = true;
+                    }
+                    if (settingsChanged) {
                         await this.plugin.saveSettings();
                     }
                     new Notice(`Removed plotline from ${count} scene${count !== 1 ? 's' : ''}`);
@@ -1359,7 +1401,8 @@ export class StorylineView extends ItemView {
             text: 'Select scenes to include (optional):'
         });
 
-        const scenes = this.sceneManager.queryService.getFilteredScenes(undefined, { field: 'sequence', direction: 'asc' });
+        const scenes = filterScenesByVolume(this.app, this.sceneManager.activeProject,
+            this.sceneManager.queryService.getFilteredScenes(undefined, { field: 'sequence', direction: 'asc' }));
         const selectedPaths = new Set<string>();
 
         const sceneList = scenePicker.createDiv('storyline-scene-picker-list');
@@ -1527,7 +1570,7 @@ export class StorylineView extends ItemView {
         // Coalesce rapid calls into a single rAF, but do NOT skip if
         // a render is already queued — the data may have changed again.
         if (this._pendingRefresh) {
-            cancelAnimationFrame(this._pendingRefresh);
+            window.cancelAnimationFrame(this._pendingRefresh);
         }
         this._pendingRefresh = window.requestAnimationFrame(() => {
             this._pendingRefresh = null;
@@ -1538,4 +1581,4 @@ export class StorylineView extends ItemView {
         });
     }
 }
-/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion -- end of file-wide suppression block opened at line 1 */
+/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion -- end of file-wide suppression block opened at line 1 */

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; matching enable at end of file */
-import { StoryLineProject, deriveProjectFolders, deriveProjectFoldersFromFilePath } from '../models/StoryLineProject';
+import { StoryLineProject, deriveProjectFolders, deriveProjectFoldersFromFilePath, deriveSeriesFolderFromFilePath } from '../models/StoryLineProject';
 import { MetadataParser, setWordcountLocale, setSceneTitleToStemMap } from './MetadataParser';
 import { normalizeStoryLineLocale, resolveLocale, DEFAULT_STORYLINE_LOCALE, AUTO_DETECT_LOCALE, type StoryLineLocale } from '../utils/locale';
 import { UndoManager } from './UndoManager';
@@ -9,6 +9,8 @@ import type SceneCardsPlugin from '../main';
 import { App, Notice, TFile, TFolder, normalizePath, parseYaml, stringifyYaml } from 'obsidian';
 import { BeatSheetTemplate, FilterPreset, Scene, SceneFilter, SceneStatus, SortConfig, getStatusOrder } from '../models/Scene';
 import { getVaultMarkdownFiles } from '../utils/vault';
+import { normalizeVolumes } from '../utils/volumes';
+import { migrateOffPageLines } from './ForkMigration'; // fork
 
 /**
  * Normalize a frontmatter `acts` / `chapters` value into a clean sorted
@@ -242,12 +244,10 @@ export class SceneManager implements ISceneStore {
      * Only meaningful when the active project has a seriesId.
      */
     getSeriesCodexFolder(): string {
-        if (this._activeProject) {
-            const base = deriveProjectFoldersFromFilePath(this._activeProject.filePath).baseFolder;
-            const parentDir = base.substring(0, base.lastIndexOf('/'));
-            return normalizePath(`${parentDir}/Codex`);
-        }
-        return `${this.plugin.settings.storyLineRoot}/Codex`;
+        const seriesFolder = this.getSeriesFolder();
+        return seriesFolder
+            ? normalizePath(`${seriesFolder}/Codex`)
+            : `${this.plugin.settings.storyLineRoot}/Codex`;
     }
 
     /**
@@ -255,11 +255,9 @@ export class SceneManager implements ISceneStore {
      * Only meaningful when the active project has a seriesId.
      */
     getSeriesFolder(): string | null {
-        if (this._activeProject?.seriesId || this._activeProject?.seriesUuid) {
-            const base = deriveProjectFoldersFromFilePath(this._activeProject.filePath).baseFolder;
-            return base.substring(0, base.lastIndexOf('/'));
-        }
-        return null;
+        const project = this._activeProject;
+        if (!project?.seriesId && !project?.seriesUuid) return null;
+        return deriveSeriesFolderFromFilePath(project.filePath, project.seriesId);
     }
 
     /**
@@ -530,11 +528,11 @@ export class SceneManager implements ISceneStore {
             for (const vf of viewFiles) {
                 const vfPath = normalizePath(`${systemFolder}/${vf}`);
                 const contents = JSON.stringify({}, null, 2);
-                const existing = this.app.vault.getAbstractFileByPath(vfPath) as TFile | null;
+                const existing = this.app.vault.getAbstractFileByPath(vfPath);
                 if (!existing) {
                     await this.app.vault.create(vfPath, contents);
                     createdFiles.push(vfPath);
-                } else {
+                } else if (existing instanceof TFile) {
                     try {
                         await this.app.vault.modify(existing, contents);
                         updatedFiles.push(vfPath);
@@ -553,10 +551,13 @@ export class SceneManager implements ISceneStore {
                 locale: projectLocale,
                 ...folders,
                 definedActs: [],
+                volumes: [],
+                volumeIdSeq: 0,
                 definedChapters: [],
                 actLabels: {},
                 chapterLabels: {},
                 chapterWordGoals: {},
+                chapterCharGoals: {},
                 actDescriptions: {},
                 chapterDescriptions: {},
                 filterPresets: [],
@@ -596,6 +597,7 @@ export class SceneManager implements ISceneStore {
         await this.plugin.saveSettings();
         await this.initialize(true);
         await this.plugin.arcManager.migrateLegacyEndings(this.getAllScenes());
+        await migrateOffPageLines(this.plugin); // fork
         // Issue #271 follow-up: explicitly invalidate and re-scan LinkScanner cache
         // when the active project changes, so entities don't appear "unlinked" on reload.
         // This ensures the dashboard views (Codex, Characters, Locations) show the correct
@@ -825,6 +827,7 @@ export class SceneManager implements ISceneStore {
         try {
             const fm = parseYaml(fmMatch[1]);
             if (fm?.type !== 'storyline') return null;
+            const normalizedVolumes = normalizeVolumes(fm.volumes, fm.volumeIdSeq);
 
             // Derive basename from file path (strip directory + extension)
             const basename = filePath.split('/').pop()?.replace(/\.md$/i, '') ?? filePath;
@@ -837,6 +840,14 @@ export class SceneManager implements ISceneStore {
                 filePath,
                 title,
                 created: fm.created || '',
+                wordGoal: Number.isSafeInteger(Number(fm.wordGoal)) && Number(fm.wordGoal) > 0
+                    ? Number(fm.wordGoal)
+                    : undefined,
+                charGoal: Number.isSafeInteger(Number(fm.charGoal)) && Number(fm.charGoal) > 0
+                    ? Number(fm.charGoal)
+                    : undefined,
+                volumes: normalizedVolumes.volumes,
+                volumeIdSeq: normalizedVolumes.volumeIdSeq,
                 description: content.slice(fmMatch[0].length).trim(),
                 // Issue: multi-language support — accept both `language:` (preferred)
                 // and `storyline-locale:` (community PR #90 spelling) for forward/back compat.
@@ -850,6 +861,11 @@ export class SceneManager implements ISceneStore {
                 chapterLabels: (fm.chapterLabels && typeof fm.chapterLabels === 'object') ? Object.fromEntries(Object.entries(fm.chapterLabels).map(([k, v]) => [Number(k), String(v)])) : {},
                 chapterWordGoals: fm.chapterWordGoals && typeof fm.chapterWordGoals === 'object'
                     ? Object.fromEntries(Object.entries(fm.chapterWordGoals)
+                        .map(([key, value]) => [Number(key), typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN] as const)
+                        .filter(([chapter, goal]) => Number.isSafeInteger(chapter) && chapter > 0 && Number.isSafeInteger(goal) && goal > 0))
+                    : {},
+                chapterCharGoals: fm.chapterCharGoals && typeof fm.chapterCharGoals === 'object'
+                    ? Object.fromEntries(Object.entries(fm.chapterCharGoals)
                         .map(([key, value]) => [Number(key), typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN] as const)
                         .filter(([chapter, goal]) => Number.isSafeInteger(chapter) && chapter > 0 && Number.isSafeInteger(goal) && goal > 0))
                     : {},
@@ -1862,7 +1878,6 @@ export class SceneManager implements ISceneStore {
         let count = 0;
         for (const scene of this.scenes.values()) {
             if (scene.tags && scene.tags.includes(oldTag)) {
-                // fork: deduplicate when the scene already carries newTag
                 const newTags = Array.from(new Set(scene.tags.map(t => t === oldTag ? newTag : t)));
                 await this.updateScene(scene.filePath, { tags: newTags });
                 count++;
@@ -2042,6 +2057,12 @@ export class SceneManager implements ISceneStore {
                 delete this._activeProject.chapterWordGoals[ch];
             }
 
+            const charGoal = this._activeProject.chapterCharGoals?.[ch];
+            if (charGoal !== undefined) {
+                this._activeProject.chapterCharGoals[newCh] = charGoal;
+                delete this._activeProject.chapterCharGoals[ch];
+            }
+
             // Move scenes
             for (const scene of this.scenes.values()) {
                 if (Number(scene.chapter) === ch) {
@@ -2063,6 +2084,9 @@ export class SceneManager implements ISceneStore {
         }
         if (this._activeProject.chapterWordGoals?.[chapterNumber] !== undefined) {
             delete this._activeProject.chapterWordGoals[chapterNumber];
+        }
+        if (this._activeProject.chapterCharGoals?.[chapterNumber] !== undefined) {
+            delete this._activeProject.chapterCharGoals[chapterNumber];
         }
         await this.saveProjectFrontmatter(this._activeProject);
     }
@@ -2116,6 +2140,12 @@ export class SceneManager implements ISceneStore {
             if (wordGoal !== undefined) {
                 this._activeProject.chapterWordGoals[newCh] = wordGoal;
                 delete this._activeProject.chapterWordGoals[ch];
+            }
+
+            const charGoal = this._activeProject.chapterCharGoals?.[ch];
+            if (charGoal !== undefined) {
+                this._activeProject.chapterCharGoals[newCh] = charGoal;
+                delete this._activeProject.chapterCharGoals[ch];
             }
 
             // Move scenes
@@ -2191,6 +2221,11 @@ export class SceneManager implements ISceneStore {
         return this._activeProject?.chapterWordGoals ?? {};
     }
 
+    /** Get all chapter character goals */
+    getChapterCharGoals(): Record<number, number> {
+        return this._activeProject?.chapterCharGoals ?? {};
+    }
+
     /** Set or clear a chapter's word goal */
     async setChapterWordGoal(chapterNumber: number, wordGoal?: number): Promise<void> {
         if (!this._activeProject || !Number.isSafeInteger(chapterNumber) || chapterNumber < 1) return;
@@ -2199,6 +2234,18 @@ export class SceneManager implements ISceneStore {
             delete this._activeProject.chapterWordGoals[chapterNumber];
         } else {
             this._activeProject.chapterWordGoals[chapterNumber] = wordGoal;
+        }
+        await this.saveProjectFrontmatter(this._activeProject);
+    }
+
+    /** Set or clear a chapter's character goal */
+    async setChapterCharGoal(chapterNumber: number, charGoal?: number): Promise<void> {
+        if (!this._activeProject || !Number.isSafeInteger(chapterNumber) || chapterNumber < 1) return;
+        if (charGoal !== undefined && (!Number.isSafeInteger(charGoal) || charGoal < 1)) return;
+        if (charGoal === undefined) {
+            delete this._activeProject.chapterCharGoals[chapterNumber];
+        } else {
+            this._activeProject.chapterCharGoals[chapterNumber] = charGoal;
         }
         await this.saveProjectFrontmatter(this._activeProject);
     }
@@ -2711,6 +2758,16 @@ export class SceneManager implements ISceneStore {
         existingFm.type = 'storyline';
         existingFm.title = project.title;
         existingFm.created = project.created;
+        if (typeof project.wordGoal === 'number' && Number.isSafeInteger(project.wordGoal) && project.wordGoal > 0) {
+            existingFm.wordGoal = project.wordGoal;
+        } else {
+            delete existingFm.wordGoal;
+        }
+        if (typeof project.charGoal === 'number' && Number.isSafeInteger(project.charGoal) && project.charGoal > 0) {
+            existingFm.charGoal = project.charGoal;
+        } else {
+            delete existingFm.charGoal;
+        }
 
         if (project.bookId) {
             existingFm.bookId = project.bookId;
@@ -2742,6 +2799,21 @@ export class SceneManager implements ISceneStore {
         }
 
         // Act labels (beat names)
+                const normalizedVolumes = normalizeVolumes(project.volumes, project.volumeIdSeq);
+                project.volumes = normalizedVolumes.volumes;
+                project.volumeIdSeq = normalizedVolumes.volumeIdSeq;
+                if (project.volumes.length > 0) {
+                    existingFm.volumes = project.volumes;
+                } else {
+                    delete existingFm.volumes;
+                }
+                if (project.volumeIdSeq > 0) {
+                    existingFm.volumeIdSeq = project.volumeIdSeq;
+                } else {
+                    delete existingFm.volumeIdSeq;
+                }
+
+                // Act labels (beat names)
         if (Object.keys(project.actLabels).length > 0) {
             existingFm.actLabels = project.actLabels;
         } else {
@@ -2759,6 +2831,11 @@ export class SceneManager implements ISceneStore {
             existingFm.chapterWordGoals = project.chapterWordGoals;
         } else {
             delete existingFm.chapterWordGoals;
+        }
+        if (Object.keys(project.chapterCharGoals).length > 0) {
+            existingFm.chapterCharGoals = project.chapterCharGoals;
+        } else {
+            delete existingFm.chapterCharGoals;
         }
 
         // Act descriptions

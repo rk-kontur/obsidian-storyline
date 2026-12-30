@@ -8,7 +8,8 @@
 
 import { Setting } from 'obsidian';
 import type { SceneFilter } from '../models/Scene';
-import { actNumber, type VolumeDef } from '../utils/volumes';
+import { type VolumeDef } from '../utils/volumeBands';
+import { getVolumeActNumber } from '../utils/volumes';
 
 export function renderVolumeFilterChips(
     panel: HTMLElement,
@@ -23,7 +24,7 @@ export function renderVolumeFilterChips(
     // Only acts that actually exist in the project count for a volume. Numeric
     // match like the volume scope, so "05" and "5" both belong to act 5.
     const actsOf = (v: VolumeDef) => actValues.filter(a => {
-        const n = actNumber(a);
+        const n = getVolumeActNumber(a);
         return n !== undefined && v.acts.includes(n);
     });
     const usable = volumes.filter(v => actsOf(v).length > 0);

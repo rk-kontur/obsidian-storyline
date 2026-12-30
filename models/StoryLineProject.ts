@@ -1,5 +1,6 @@
  
 import { FilterPreset, SceneFilter, SortConfig } from './Scene';
+import type { VolumeDefinition } from '../utils/volumes';
 
 /**
  * Represents a StoryLine project file.
@@ -22,6 +23,14 @@ export interface StoryLineProject {
     title: string;
     /** ISO date string when the project was created */
     created: string;
+    /** Optional word-count goal for this book; falls back to the global setting when unset. */
+    wordGoal?: number;
+    /** Optional character-count goal for this book; falls back to the global setting when unset. */
+    charGoal?: number;
+        /** Optional act groups persisted in project frontmatter for Scribe compatibility. */
+        volumes: VolumeDefinition[];
+        /** Highest generated volume number ever used by this project. */
+        volumeIdSeq: number;
     /** Description / notes (body of the .md file) */
     description: string;
     /**
@@ -58,6 +67,8 @@ export interface StoryLineProject {
     chapterLabels: Record<number, string>;
     /** Word goals for chapters (chapter number → target word count) */
     chapterWordGoals: Record<number, number>;
+    /** Character goals for chapters (chapter number → target character count) */
+    chapterCharGoals: Record<number, number>;
     /** Optional descriptions for acts (act number → description text) */
     actDescriptions: Record<number, string>;
     /** Optional descriptions for chapters (chapter number → description text) */
@@ -152,5 +163,22 @@ export function deriveProjectFoldersFromFilePath(
         archiveFolder: `${baseFolder}/Archive`,
         researchFolder: `${baseFolder}/Research`,
     };
+}
+
+export function deriveSeriesFolderFromFilePath(filePath: string, seriesId?: string): string | null {
+    const baseFolder = deriveProjectFoldersFromFilePath(filePath).baseFolder.replace(/\\/g, '/');
+    const parentSegments = baseFolder.split('/').filter(Boolean).slice(0, -1);
+    if (parentSegments.length === 0) return null;
+
+    const normalizedSeriesId = seriesId?.trim().toLowerCase();
+    if (normalizedSeriesId) {
+        for (let index = parentSegments.length - 1; index >= 0; index--) {
+            if (parentSegments[index].toLowerCase() === normalizedSeriesId) {
+                return parentSegments.slice(0, index + 1).join('/');
+            }
+        }
+    }
+
+    return parentSegments.join('/');
 }
  

@@ -7,13 +7,14 @@
 // Board behaves exactly like upstream.
 
 import type { Scene } from '../models/Scene';
-import { actFromColumnKey, actNumber, type VolumeDef } from './volumes';
+import { actFromColumnKey, type VolumeDef } from './volumeBands';
+import { getVolumeActNumber } from './volumes';
 
 type ActValue = number | string | undefined;
 
-/** True if the act is numerically one of the volume's acts (actNumber; Prologue/Epilogue are in no volume). */
+/** True if the act is numerically one of the volume's acts (getVolumeActNumber; Prologue/Epilogue are in no volume). */
 function actInVolume(vol: VolumeDef, act: unknown): boolean {
-    const n = actNumber(act);
+    const n = getVolumeActNumber(act);
     return n !== undefined && vol.acts.includes(n);
 }
 
@@ -38,7 +39,7 @@ export function inferVolumeActForChapter(scenes: Scene[], vol: VolumeDef, chapte
     for (const s of scenes) {
         if (s.corkboardNote || s.act === undefined || s.act === null) continue;
         if (!sameChapter(s.chapter, chapter) || !actInVolume(vol, s.act)) continue;
-        const n = actNumber(s.act);
+        const n = getVolumeActNumber(s.act);
         if (n !== undefined) acts.add(n);
     }
     return acts.size === 1 ? Array.from(acts)[0] : undefined;
@@ -64,8 +65,7 @@ export interface BoardQuickAddInput {
  *   decides. "Act N" keeps upstream's act; a column upstream does not parse
  *   ("100": acts >= 100 are labelled without "Act") gets its act if it is
  *   in the volume; "No Act" and other columns get no act. The volume's act
- *   is never forced onto such a column. (Prologue / Epilogue columns are
- *   not shown under a volume: scopeFilter hides acts 0 and 99.)
+ *   is never forced onto such a column.
  * - Grouped by chapter, from a "Chapter N" column with a volume selected: the
  *   chapter's act inside the volume (inferVolumeActForChapter), else
  *   upstream's inferred act if it is in the volume, else the volume's first act.
@@ -85,7 +85,7 @@ export function boardQuickAddAct(input: BoardQuickAddInput): ActValue {
         if (m) {
             const inVolume = inferVolumeActForChapter(scenes, volume, m[1]);
             if (inVolume !== undefined) return inVolume;
-            if (actInVolume(volume, upstreamAct)) return actNumber(upstreamAct);
+            if (actInVolume(volume, upstreamAct)) return getVolumeActNumber(upstreamAct);
         }
     }
     return volume.acts[0];

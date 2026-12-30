@@ -1,6 +1,6 @@
-/* eslint-disable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
+/* eslint-disable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 import * as obsidian from 'obsidian';
-import { renderVolumeBadge } from '../utils/volumeScope';
+import { renderVolumeBadge } from '../utils/volumeBands'; // fork
 import { Modal, App } from 'obsidian';
 import type SceneCardsPlugin from '../main';
 import { resolveTagColor, getPlotlineHSL, resolveStickyNoteColors, resolveStickyNoteFontColor } from '../settings';
@@ -8,6 +8,8 @@ import type { SceneManager } from '../services/SceneManager';
 import { formatActChapterPrefix } from '../utils/actChapter';
 import { parseSceneLocations } from '../services/MetadataParser';
 import { ColorCodingMode, Scene, SceneStatus, TIMELINE_MODE_ICONS, TIMELINE_MODE_LABELS, formatSceneLength, getStatusOrder, resolveStatusCfg } from '../models/Scene';
+import { runAsyncCallback } from '../utils/asyncCallback';
+import { applyStaticStyleClasses, removeInlineStyleProperty } from '../utils/staticStyles';
 
 /**
  * Renders a single scene card element
@@ -52,7 +54,7 @@ export class SceneCardComponent {
             // Color stripe based on coding mode (always applied as border-left)
             const colorMode = options?.colorCoding || this.plugin.settings.colorCoding;
             const color = this.getCardColor(scene, colorMode);
-            card.setCssStyles({ borderLeftColor: color });
+            applyStaticStyleClasses(card, [], { borderLeftColor: color });
 
             // Custom per-scene color applied as background overlay (independent of edge color)
             if (scene.color && /^#[0-9a-fA-F]{6}$/.test(scene.color)) {
@@ -75,7 +77,7 @@ export class SceneCardComponent {
             attr: { title: statusCfg.label }
         });
         obsidian.setIcon(statusIconEl, statusCfg.icon);
-        renderVolumeBadge(header, this.plugin, scene); // fork: "V2" badge when volumes are defined
+        renderVolumeBadge(header, this.plugin.sceneManager.activeProject, scene.act); // fork: "V2" badge when volumes are defined
 
         // Title
         const displayTitle = this.getDisplayTitle(scene);
@@ -130,7 +132,7 @@ export class SceneCardComponent {
             const arcBadge = card.createDiv({ cls: 'scene-card-arc-point-badge' });
             const arcIcon = arcBadge.createSpan();
             obsidian.setIcon(arcIcon, 'diamond');
-            arcBadge.createSpan({ text: ' Arc Point' });
+            arcBadge.createSpan({ text: ' Arc point' });
         }
 
         if (!options?.compact) {
@@ -515,7 +517,7 @@ export class SceneCardComponent {
         if (fontColor) {
             card.style.setProperty('--sl-note-text', fontColor);
         } else {
-            card.style.removeProperty('--sl-note-text');
+            removeInlineStyleProperty(card, '--sl-note-text');
         }
     }
 
@@ -552,37 +554,28 @@ export class SceneCardComponent {
             type: 'color',
         });
         colorInput.value = scene.color || '#6366F1';
-        colorInput.setCssStyles({
-            width: '100%',
-            height: '50px',
-            cursor: 'pointer',
-            border: 'none',
-        });
+        applyStaticStyleClasses(colorInput, [{ property: "width", className: "sl-generated-style-width-100" }, { property: "height", className: "sl-generated-style-height-50px" }, { property: "cursor", className: "sl-generated-style-cursor-pointer" }, { property: "border", className: "sl-generated-style-border-none" }]);
 
         const btnRow = modal.contentEl.createDiv();
-        btnRow.setCssStyles({
-            display: 'flex',
-            gap: '8px',
-            marginTop: '12px',
-        });
+        applyStaticStyleClasses(btnRow, [{ property: "display", className: "sl-generated-style-display-flex" }, { property: "gap", className: "sl-generated-style-gap-8px" }, { property: "margin-top", className: "sl-generated-style-margin-top-12px" }]);
 
         const saveBtn = btnRow.createEl('button', { text: 'Save', cls: 'mod-cta' });
-        saveBtn.addEventListener('click', async () => {
+        saveBtn.addEventListener('click',  () => runAsyncCallback(async () => {
             await sceneManager.updateScene(scene.filePath, { color: colorInput.value } as Partial<Scene>);
             modal.close();
             onDone();
-        });
+        }));
 
         if (scene.color) {
             const clearBtn = btnRow.createEl('button', { text: 'Clear color' });
-            clearBtn.addEventListener('click', async () => {
+            clearBtn.addEventListener('click',  () => runAsyncCallback(async () => {
                 await sceneManager.updateScene(scene.filePath, { color: undefined } as Partial<Scene>);
                 modal.close();
                 onDone();
-            });
+            }));
         }
 
         modal.open();
     }
 }
-/* eslint-enable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion -- end of file-wide suppression block opened at line 1 */
+/* eslint-enable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion -- end of file-wide suppression block opened at line 1 */

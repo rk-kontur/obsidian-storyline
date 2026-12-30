@@ -33,8 +33,3 @@ export function volumeExportTitle(volumes: { id: string; title: string }[], id: 
     const clash = volumes.some(v => v.id !== id && key(v.title) === key(vol.title));
     return clash ? `${vol.title} (${vol.id})` : vol.title;
 }
-
-/** Drops Arc Points (`arcAnchor`) unless `include` is true. */
-export function filterArcPointsForExport<T extends { arcAnchor?: boolean }>(scenes: T[], include: boolean): T[] {
-    return include ? scenes : scenes.filter(s => !s.arcAnchor);
-}

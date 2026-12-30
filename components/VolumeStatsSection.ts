@@ -4,20 +4,24 @@
 //
 // Additive section for the Statistics view. Rendered only when the
 // project file defines `volumes:`. Uses the scene list the view already
-// computed, so nothing in SceneQueryService changes.
+// computed, so nothing in SceneQueryService changes. Counts words or
+// characters, following the plugin's Count unit setting.
 
 import type { App } from 'obsidian';
 import type { Scene } from '../models/Scene';
-import { getVolumeForAct, type VolumeDef } from '../utils/volumes';
+import { volumeForAct, type VolumeDef } from '../utils/volumeBands';
+import { latestVolumeDeadline, totalVolumeGoal, volumeGoal } from '../utils/volumeStatsScope';
 import { computeOpenSetups } from '../utils/volumeSetups';
 import { buildDeadlinePlan, type DeadlinePlan } from '../services/WritingTracker';
 
 export interface VolumeStatsRow {
     volume: VolumeDef;
     scenes: number;
-    words: number;
+    /** Words, or characters with `useCharacters`. */
+    count: number;
     arcPoints: number;
-    progress?: number;      // 0..1 against wordGoal
+    goal?: number;
+    progress?: number;      // 0..1 against the goal
     /** Same plan as the overview card (upstream buildDeadlinePlan). */
     plan?: DeadlinePlan;
 }
@@ -26,10 +30,14 @@ export interface VolumeStatsRow {
 export interface VolumeStatsOptions {
     /** Weekend setting of the project deadline (overview uses the same). */
     includeWeekends: boolean;
+    /** Count characters instead of words. */
+    useCharacters?: boolean;
     /** Project deadline: the "All volumes" row uses it before the latest volume deadline. */
     projectDeadline?: string;
-    /** Project word goal: the "All volumes" row uses it if no volume has a goal. */
-    projectGoal?: number;
+    /** Goal of this book: the "All volumes" row uses it before the sum of the volume goals. */
+    bookGoal?: number;
+    /** Global goal: used if neither the book nor a volume has one. */
+    globalGoal?: number;
     today?: Date;
 }
 
@@ -52,26 +60,26 @@ export function formatActRanges(acts: number[]): string {
 
 /** Progress and deadline plan of a row, with the overview's maths. */
 function withMetrics(row: VolumeStatsRow, opts: VolumeStatsOptions): VolumeStatsRow {
-    const goal = row.volume.wordGoal;
-    if (goal) row.progress = Math.min(1, row.words / goal);
+    const goal = row.goal;
+    if (goal) row.progress = Math.min(1, row.count / goal);
     if (row.volume.deadline) {
         // Without a goal there are no words to plan: still report overdue / days left
         const plan = buildDeadlinePlan(row.volume.deadline, goal || Number.MAX_SAFE_INTEGER,
-            goal ? row.words : 0, opts.includeWeekends, opts.today ?? new Date());
+            goal ? row.count : 0, opts.includeWeekends, opts.today ?? new Date());
         if (plan) row.plan = plan;
     }
     return row;
 }
 
 /** Count a scene into a row (arc points separately, like the overview). */
-function addScene(row: VolumeStatsRow, s: Scene, excludeArcPoints: boolean): void {
+function addScene(row: VolumeStatsRow, s: Scene, excludeArcPoints: boolean, useCharacters = false): void {
     if (s.arcAnchor) {
         row.arcPoints++;
         if (excludeArcPoints) return;
     } else {
         row.scenes++;
     }
-    row.words += s.wordcount || 0;
+    row.count += (useCharacters ? s.charcount : s.wordcount) || 0;
 }
 
 export function computeVolumeStats(
@@ -81,18 +89,18 @@ export function computeVolumeStats(
     opts: VolumeStatsOptions = { includeWeekends: true },
 ): VolumeStatsRow[] {
     const rows = new Map<string, VolumeStatsRow>();
-    for (const v of volumes) rows.set(v.id, { volume: v, scenes: 0, words: 0, arcPoints: 0 });
+    for (const v of volumes) rows.set(v.id, { volume: v, scenes: 0, count: 0, arcPoints: 0, goal: volumeGoal(v, !!opts.useCharacters) });
     for (const s of scenes) {
-        const v = getVolumeForAct(volumes, s.act);
-        if (v) addScene(rows.get(v.id)!, s, excludeArcPoints);
+        const v = volumeForAct(volumes, s.act);
+        if (v) addScene(rows.get(v.id)!, s, excludeArcPoints, opts.useCharacters);
     }
     return volumes.map(v => withMetrics(rows.get(v.id)!, opts));
 }
 
 /**
  * "All volumes" row: counts every given scene, also scenes outside any volume,
- * so it matches the overview with "All volumes" selected. Goal = sum of the
- * volume goals (else the project goal); deadline = project deadline, else the
+ * so it matches the overview with "All volumes" selected. Goal = the book's
+ * goal, else the sum of the volume goals, else the global goal; deadline = project deadline, else the
  * latest volume deadline (same rules as the overview).
  */
 export function computeTotalRow(
@@ -101,21 +109,19 @@ export function computeTotalRow(
     excludeArcPoints: boolean,
     opts: VolumeStatsOptions = { includeWeekends: true },
 ): VolumeStatsRow & { outside: number } {
-    const goals = volumes.map(v => v.wordGoal).filter((g): g is number => !!g);
-    const deadlines = volumes.map(v => v.deadline).filter((d): d is string => !!d).sort();
     const total: VolumeStatsRow & { outside: number } = {
         volume: {
             id: '__all__',
             title: 'All volumes',
             acts: volumes.flatMap(v => v.acts),
-            wordGoal: goals.length ? goals.reduce((a, b) => a + b, 0) : opts.projectGoal || undefined,
-            deadline: opts.projectDeadline || (deadlines.length ? deadlines[deadlines.length - 1] : undefined),
+            deadline: opts.projectDeadline || latestVolumeDeadline(volumes),
         },
-        scenes: 0, words: 0, arcPoints: 0, outside: 0,
+        goal: opts.bookGoal ?? totalVolumeGoal(volumes, !!opts.useCharacters) ?? (opts.globalGoal || undefined),
+        scenes: 0, count: 0, arcPoints: 0, outside: 0,
     };
     for (const s of scenes) {
-        addScene(total, s, excludeArcPoints);
-        if (!s.arcAnchor && !getVolumeForAct(volumes, s.act)) total.outside++;
+        addScene(total, s, excludeArcPoints, opts.useCharacters);
+        if (!s.arcAnchor && !volumeForAct(volumes, s.act)) total.outside++;
     }
     return Object.assign(withMetrics(total, opts), { outside: total.outside });
 }
@@ -155,8 +161,9 @@ export function renderVolumeStatsSection(
 
     // Wide tables scroll inside the frame, like the character × chapter heatmap
     const table = details.createDiv('sl-km-volume-stats-scroll').createEl('table', { cls: 'sl-km-volume-stats-table' });
+    const unit = opts.useCharacters ? 'Characters' : 'Words';
     const head = table.createEl('thead').createEl('tr');
-    ['Volume', 'Acts', 'Scenes', 'Arc Points', 'Words', 'Goal', 'Progress', 'Deadline', 'Words/day'].forEach(h => head.createEl('th', { text: h }));
+    ['Volume', 'Acts', 'Scenes', 'Arc Points', unit, 'Goal', 'Progress', 'Deadline', `${unit}/day`].forEach(h => head.createEl('th', { text: h }));
 
     const body = table.createEl('tbody');
     const fmt = (n: number) => n.toLocaleString();
@@ -172,8 +179,8 @@ export function renderVolumeStatsSection(
         tr.createEl('td', { text: formatActRanges(r.volume.acts) });
         tr.createEl('td', { text: fmt(r.scenes) });
         tr.createEl('td', { text: fmt(r.arcPoints) });
-        tr.createEl('td', { text: fmt(r.words) });
-        tr.createEl('td', { text: r.volume.wordGoal ? fmt(r.volume.wordGoal) : '–' });
+        tr.createEl('td', { text: fmt(r.count) });
+        tr.createEl('td', { text: r.goal ? fmt(r.goal) : '–' });
 
         const progCell = tr.createEl('td');
         if (r.progress !== undefined) {
@@ -193,7 +200,7 @@ export function renderVolumeStatsSection(
         } else {
             dl.setText('–');
         }
-        const perDay = r.volume.wordGoal && r.plan && !r.plan.overdue && r.plan.availableDays > 0 ? r.plan.wordsPerDay : undefined;
+        const perDay = r.goal && r.plan && !r.plan.overdue && r.plan.availableDays > 0 ? r.plan.wordsPerDay : undefined;
         tr.createEl('td', { text: perDay !== undefined ? fmt(perDay) : '–' });
     }
 

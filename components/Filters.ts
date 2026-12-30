@@ -6,10 +6,10 @@ import type SceneCardsPlugin from '../main';
 import type { SceneFilter, SortConfig, SortField, FilterPreset } from '../models/Scene';
 import { getStatusOrder } from '../models/Scene';
 import { getActDisplayLabel } from '../utils/actChapter';
-import { renderVolumeFilterChips } from './VolumeFilterChips';
-import { getProjectVolumes } from '../utils/volumes';
-import { renderVolumeFilterBarStart } from '../utils/volumeScope';
-import { makePlotlineColorResolver } from '../utils/plotlineColor';
+import { applyStaticStyleClasses } from '../utils/staticStyles';
+import { renderVolumeFilterChips } from './VolumeFilterChips'; // fork
+import { projectVolumes } from '../utils/volumeBands'; // fork
+import { applyPlotlineStripe, makePlotlineColorResolver } from '../utils/plotlineColor';
 
 type FocusModeCallback = (active: boolean) => void;
 
@@ -23,6 +23,33 @@ export function cloneSceneFilter(filter?: SceneFilter): SceneFilter {
     } catch {
         return {};
     }
+}
+
+export type ArcPointFilterMode = 'all' | 'scenes' | 'arcPoints';
+
+export function renderArcPointFilter(
+    container: HTMLElement,
+    currentMode: ArcPointFilterMode,
+    onChange: (mode: ArcPointFilterMode) => void,
+): HTMLElement {
+    const filterContainer = container.createDiv('story-line-arc-filter');
+    const modes: { value: ArcPointFilterMode; label: string }[] = [
+        { value: 'all', label: 'All' },
+        { value: 'scenes', label: 'Scenes' },
+        { value: 'arcPoints', label: 'Arc Points' },
+    ];
+    for (const mode of modes) {
+        const button = filterContainer.createEl('button', {
+            cls: `story-line-arc-filter-btn${currentMode === mode.value ? ' is-active' : ''}`,
+            text: mode.label,
+        });
+        button.addEventListener('click', () => {
+            filterContainer.querySelectorAll('.story-line-arc-filter-btn').forEach(item => item.removeClass('is-active'));
+            button.addClass('is-active');
+            onChange(mode.value);
+        });
+    }
+    return filterContainer;
 }
 
 /**
@@ -145,24 +172,10 @@ export class FiltersComponent {
         });
 
         // Arc Points filter toggle (All / Scenes / Arc Points)
-        const arcFilterContainer = topBar.createDiv('story-line-arc-filter');
-        const arcModes: { value: 'all' | 'scenes' | 'arcPoints'; label: string }[] = [
-            { value: 'all', label: 'All' },
-            { value: 'scenes', label: 'Scenes' },
-            { value: 'arcPoints', label: 'Arc Points' },
-        ];
-        for (const mode of arcModes) {
-            const btn = arcFilterContainer.createEl('button', {
-                cls: `story-line-arc-filter-btn${(this.currentFilter.arcAnchorFilter || 'all') === mode.value ? ' is-active' : ''}`,
-                text: mode.label,
-            });
-            btn.addEventListener('click', () => {
-                this.currentFilter.arcAnchorFilter = mode.value === 'all' ? undefined : mode.value;
-                arcFilterContainer.querySelectorAll('.story-line-arc-filter-btn').forEach(b => b.removeClass('is-active'));
-                btn.addClass('is-active');
-                this.emitChange();
-            });
-        }
+        renderArcPointFilter(topBar, this.currentFilter.arcAnchorFilter || 'all', mode => {
+            this.currentFilter.arcAnchorFilter = mode === 'all' ? undefined : mode;
+            this.emitChange();
+        });
 
         // Active-state filter toggle (Active / All / Inactive)
         const activeFilterContainer = topBar.createDiv('story-line-active-filter');
@@ -184,10 +197,7 @@ export class FiltersComponent {
             });
         }
 
-        // fork: "Filter by [Volume]" at the far left; optional extra controls at the far right
-        if (this.plugin) renderVolumeFilterBarStart(topBar, this.plugin);
-        this.extraBarRight?.(topBar);
-
+        this.extraBarRight?.(topBar); // fork
         // Filter toggle button (Lucide icon)
         const toggleBtn = topBar.createEl('button', {
             cls: 'story-line-filter-toggle clickable-icon',
@@ -198,12 +208,12 @@ export class FiltersComponent {
         this.updateFilterToggle(toggleBtn);
         toggleBtn.addEventListener('click', () => {
             this.visible = !this.visible;
-            filterPanel.setCssStyles({ display: this.visible ? 'block' : 'none' });
+            applyStaticStyleClasses(filterPanel, [], { display: this.visible ? 'block' : 'none' });
         });
 
         // Expandable filter panel
         const filterPanel = this.container.createDiv('story-line-filter-panel');
-        filterPanel.setCssStyles({ display: this.visible ? 'block' : 'none' });
+        applyStaticStyleClasses(filterPanel, [], { display: this.visible ? 'block' : 'none' });
 
         this.renderFilterPanel(filterPanel);
     }
@@ -212,6 +222,7 @@ export class FiltersComponent {
      * Render the expanded filter panel
      */
     private renderFilterPanel(panel: HTMLElement): void {
+        const plotlineColors = makePlotlineColorResolver(this.plugin, 'filters');
         // Status filter
         const statusValues = this.sceneManager.queryService.getUniqueValues('status');
         if (statusValues.length > 0) {
@@ -262,11 +273,9 @@ export class FiltersComponent {
                     this.emitChange();
                 });
             });
-            // Volume chips (fork): shortcut for all acts of a volume
-            if (this.plugin) {
-                renderVolumeFilterChips(panel, getProjectVolumes(this.plugin.app, this.sceneManager.activeProject?.filePath),
-                    this.currentFilter, actValues, actContainer, () => this.emitChange());
-            }
+            // fork: volume chips, a shortcut for all acts of a volume
+            renderVolumeFilterChips(panel, projectVolumes(this.sceneManager.activeProject), this.currentFilter,
+                actValues, actContainer, () => this.emitChange());
         }
 
         // Chapter filter
@@ -378,17 +387,12 @@ export class FiltersComponent {
         if (tagValues.length > 0) {
             new Setting(panel).setName('Tags');
             const tagContainer = panel.createDiv('story-line-filter-chips');
-            const plotlineColors = makePlotlineColorResolver(this.plugin, 'filters');
             tagValues.forEach(tag => {
                 const chip = tagContainer.createEl('button', {
                     cls: 'story-line-chip',
                     text: tag,
                 });
-                if (plotlineColors) {
-                    const dot = chip.createSpan('sl-km-chip-dot');
-                    dot.setCssStyles({ background: plotlineColors.color(tag) });
-                    chip.prepend(dot);
-                }
+                applyPlotlineStripe(chip, [tag], plotlineColors);
                 if (this.currentFilter.tags?.includes(tag)) chip.addClass('active');
                 chip.addEventListener('click', () => {
                     if (!this.currentFilter.tags) this.currentFilter.tags = [];
@@ -462,7 +466,7 @@ export class FiltersComponent {
         if (this.plugin) {
             const presetSection = panel.createDiv('story-line-preset-section');
             const presetHeader = presetSection.createDiv('story-line-preset-header');
-            presetHeader.createSpan({ text: 'Saved Presets', cls: 'setting-item-name' });
+            presetHeader.createSpan({ text: 'Saved presets', cls: 'setting-item-name' });
 
             // Save current filter as preset
             const saveBtn = presetHeader.createEl('button', {

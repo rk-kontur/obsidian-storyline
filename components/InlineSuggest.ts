@@ -1,11 +1,11 @@
- 
+
+import { applyStaticStyleClasses } from '../utils/staticStyles'; 
 /**
  * InlineSuggest — a lightweight inline autocomplete dropdown.
  *
  * Attaches to a text <input> and shows a filtered suggestion list below it.
  * Supports fuzzy matching, keyboard navigation, and "create new" entry.
  */
-import { contrastTextColor } from '../settings';
 
 export interface InlineSuggestOptions {
     /** The text input element to attach to */
@@ -275,22 +275,11 @@ export class InlineSuggest {
         const spaceBelow = window.innerHeight - rect.bottom - 4;
         const spaceAbove = rect.top - 4;
         const showAbove = spaceBelow < 120 && spaceAbove > spaceBelow;
-        this.dropdown.setCssStyles({
-            position: 'fixed',
-            left: `${rect.left}px`,
-            width: `${Math.max(rect.width, 200)}px`,
-            zIndex: '10000',
-        });
+        applyStaticStyleClasses(this.dropdown, [{ property: "position", className: "sl-generated-style-position-fixed" }, { property: "z-index", className: "sl-generated-style-z-index-10000" }], { left: `${rect.left}px`, width: `${Math.max(rect.width, 200)}px` });
         if (showAbove) {
-            this.dropdown.setCssStyles({
-                bottom: `${window.innerHeight - rect.top + 2}px`,
-                maxHeight: `${Math.min(spaceAbove, dropdownMaxH)}px`,
-            });
+            applyStaticStyleClasses(this.dropdown, [], { bottom: `${window.innerHeight - rect.top + 2}px`, maxHeight: `${Math.min(spaceAbove, dropdownMaxH)}px` });
         } else {
-            this.dropdown.setCssStyles({
-                top: `${rect.bottom + 2}px`,
-                maxHeight: `${Math.min(spaceBelow, dropdownMaxH)}px`,
-            });
+            applyStaticStyleClasses(this.dropdown, [], { top: `${rect.bottom + 2}px`, maxHeight: `${Math.min(spaceBelow, dropdownMaxH)}px` });
         }
 
         activeDocument.body.appendChild(this.dropdown);
@@ -379,10 +368,10 @@ export interface TagPillInputOptions {
     highlightLabel?: string;
     /** Keep the suggestion list open after each selection. */
     keepOpenOnSelect?: boolean;
-    /** Optional: background colour for a pill (e.g. the plotline colour) */
-    getColor?: (value: string) => string | undefined;
     /** Optional mapping from a stored value to its visible suggestion label. */
     getDisplayLabel?: (value: string) => string;
+    /** Optional color for a value pill. */
+    getColor?: (value: string) => string | undefined;
 }
 
 export function renderTagPillInput(opts: TagPillInputOptions): { refresh: (values: string[], highlightValue?: string) => void } {
@@ -406,14 +395,16 @@ export function renderTagPillInput(opts: TagPillInputOptions): { refresh: (value
         for (let i = 0; i < currentValues.length; i++) {
             const val = currentValues[i];
             const pill = container.createSpan({ cls: 'sl-tag-pill' });
+            const color = opts.getColor?.(val);
+            if (color) {
+                pill.addClass('sl-tag-pill-colored');
+                pill.style.setProperty('--sl-tag-pill-color', color);
+            }
             pill.createSpan({ cls: 'sl-tag-pill-text', text: val });
 
             if (currentHighlight && val === currentHighlight && opts.highlightLabel) {
                 pill.createSpan({ cls: 'sl-tag-pill-badge', text: ` ${opts.highlightLabel}` });
                 pill.addClass('sl-tag-pill-highlighted');
-            } else {
-                const color = opts.getColor?.(val);
-                if (color) pill.setCssStyles({ background: color, color: contrastTextColor(color) });
             }
 
             const removeBtn = pill.createSpan({ cls: 'sl-tag-pill-remove', text: '×' });

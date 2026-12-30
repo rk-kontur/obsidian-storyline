@@ -1,3 +1,4 @@
+
 # StoryLine Changelog
 
 ## Support StoryLine
@@ -6,9 +7,73 @@ If StoryLine helps your writing, please consider buying me a coffee. Donations k
 
 [![Donate with PayPal](https://www.paypalobjects.com/en_US/i/btn/btn_donate_LG.gif)](https://www.paypal.com/donate?hosted_button_id=A2N2LE7EUBL3A)
 
-## Version 1.11.19
+## Version 1.11.24
 
 ### Bug Fixes
+
+- **Mobile editor selection** *(#377)* - Avoid selection-triggered Focus Text decoration updates on mobile.
+- **Research** *(#378)* - Offer a clear-filter action when active filters hide all posts, and refresh the open Research view when synced files in the shared series Research folder change.
+- **Character aliases** *(#379)* - Keep canonical-name profiles and prevent alias reconciliation from trashing character files.
+- **Multi-location scenes** *(#380; PR #381)* - List and count scenes under each assigned location, including comma-bearing single location names.
+- **Plotline color picker** *(#382)* - Keep the native color picker anchored to its button while scrolling.
+- **Series Codex** *(#383)* - Resolve nested series folders from the series ID and expose the entity-details command in the palette.
+
+## Version 1.11.23
+
+### Bug Fixes
+
+- **Arc Point chapter totals** *(#365)* - Apply Arc Point word-count exclusion consistently to chapter progress bars and goal totals while retaining scene counts.
+- **Scene Details in split views** *(#366)* - Prevent duplicate inspector panes, keep the sidebar closed after dismissal until explicitly reopened, and prevent the inline Board/Timeline Inspector from resurfacing when sidebar mode is enabled.
+- **Reciprocal relationships** *(#367)* - Create the correct inverse relationship when linking a parent and child.
+- **Character aliases** *(#368)* - Preserve aliases as YAML lists when saving character edits.
+- **Plotline colors** *(#370)* - Keep colors consistent across Plotlines, the Subway map, and Timeline.
+- **Plotgrid sync** *(#371)* - Fix sync failures with tag columns and linked scene cards enabled.
+
+### Improvements
+
+- **Act labels in Navigator and Plotlines** *(#364)* - Show project act labels in Navigator groups, Plotlines groups, Subway dividers, and ending-scene choices while keeping act values numeric.
+- **Manuscript formatting shortcuts** *(#369)* - Support Ctrl/Cmd+B and Ctrl/Cmd+I in embedded manuscript editors.
+- **Character completion bars** *(#372)* - Add a setting to hide completion bars, hidden by default.
+- **Custom field controls** *(#375)* - Place field actions beside field labels, matching the built-in field layout.
+- **Character-count goals** *(Discussion #373)* - Add independent character targets for scenes, chapters, books, volumes, and daily, weekly, and monthly writing goals. Stats follows the selected Count unit and tracks character history separately without converting existing word goals.
+
+## Version 1.11.22
+
+### Bug Fixes
+
+- **Kanban drag scrolling** *(#360)* - Prevent browser scroll anchoring from shifting virtualized columns during card reordering. A setting also lets you disable column virtualization.
+- **Scene location links** *(#362)* - Write multiple locations as a YAML list of wikilinks, and rename a location's file when its name changes.
+- **Scene Notes links** *(#363)* - Write NotesFile paths as Obsidian wikilinks while continuing to read plain paths.
+- **Stats chart labels no longer clip** - Add top padding to redesigned bar charts so values above tall bars remain visible.
+- **Series progress word totals** - Recalculate per-book word totals from current scene content, using each book's locale and the standard word-count exclusions instead of cached frontmatter counts.
+
+### Improvements
+
+- **Custom Tab indentation** *(#361)* - Choose whether Tab and Shift+Tab use StoryLine's custom indentation behavior or Obsidian's normal editor behavior.
+
+## Version 1.11.21
+
+### Bug Fixes
+
+- **Arc Point labels** *(#354)* - Clicking an Arc Point label now changes the scene shown beside it, even when several scene panes are open.
+- **Board and Plotlines controls** *(Discussion #359)* - Empty boards now explain what to do next, and Plotlines controls stay reachable in narrow panes.
+- **Research in series** - New research notes are shared by every book in a series, while older notes remain available where they were saved.
+- **Series categories** - Adding a book to a series no longer makes its shared categories disappear.
+
+### Improvements
+
+- **Plotline planning** - Keep track of what happens on the page and off it, see where important story moments are realized, choose plotline colors, and preview the effects of renaming or removing a plotline.
+- **Arc Point controls** - Filter Arc Points on the Timeline, leave them out of Statistics warnings, and choose whether to include them in exports.
+- **Timeline and Plot Grid** - Find scenes by their point-of-view character, navigate the Plot Grid more easily, and see plotline colors and Arc Point markers without overly wide lanes.
+- **Story structure and editing** - Manage a book's structure from Board or Timeline, with collapsible sections and clearer filters. Manuscript editors stay visible when you maximize their pane.
+- **Volumes** - Group acts into named volumes, set an optional word goal and deadline for each, then choose a volume to focus scene views, Statistics, and exports.
+- **Help search** - Find topics throughout the Help guide with the search field above the table of contents. Matches are highlighted, and you can move between results.
+- **Series progress in Stats** *(#356)* - See combined series totals and each book's scenes, structure, status, and word-goal progress in a section below Project Overview. Use **Open book** to switch to a book; the separate Series tab is no longer needed.
+- **Per-book word goals** *(#357)* - Set a different word goal for each book. Statistics and series progress use that goal, or the usual project goal when no book-specific goal is set.
+
+## Version 1.11.19
+
+- **Show in StoryLine** — Right-click any character, location, or codex entry file (in the file explorer, tab header, or editor) and choose **Show in StoryLine** to jump directly to its detail panel. In the command palette, search for **Show entity details**. The command auto-detects whether the file is a character, location, or codex entry and opens the correct view.
 
 - **Series locations** *(#350)* - Honor the selected Location when creating a series.
 

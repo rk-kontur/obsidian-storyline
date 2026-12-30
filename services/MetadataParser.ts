@@ -107,12 +107,13 @@ export function parseSceneLocations(value: unknown): string[] {
         .filter((item): item is string => !!item);
 }
 
-function formatSceneLocations(value: unknown): string | undefined {
+function formatSceneLocations(value: unknown): string | string[] | undefined {
     const locations = parseSceneLocations(value);
     if (locations.length === 0) return undefined;
-    return _writeSceneFieldsAsWikilinks
-        ? locations.map(location => toWikilink(location)).filter((location): location is string => !!location).join(', ')
-        : locations.join(', ');
+    const formatted = locations.map(location =>
+        _writeSceneFieldsAsWikilinks ? toWikilink(location) ?? location : location,
+    );
+    return formatted.length === 1 ? formatted[0] : formatted;
 }
 
 /**
@@ -131,7 +132,11 @@ export class MetadataParser {
     /**
      * Parse markdown content into a Scene object
      */
-    static parseContent(content: string, filePath: string): Scene | null {
+    static parseContent(
+        content: string,
+        filePath: string,
+        wordcountLocale: StoryLineLocale = _wordcountLocale,
+    ): Scene | null {
         const fmRaw = this.extractFrontmatter(content);
         if (!fmRaw || fmRaw.type !== 'scene') {
             return null;
@@ -162,9 +167,10 @@ export class MetadataParser {
             conflict: frontmatter.conflict,
             emotion: frontmatter.emotion,
             intensity: frontmatter.intensity,
-            wordcount: this.countWords(body),
+            wordcount: this.countWords(body, wordcountLocale),
             charcount: this.countChars(body),
             target_wordcount: frontmatter.target_wordcount,
+            target_charcount: frontmatter.target_charcount,
             tags: frontmatter.tags || [],
             setup_scenes: this.parseStringArray(frontmatter.setup_scenes),
             payoff_scenes: this.parseStringArray(frontmatter.payoff_scenes),
@@ -175,7 +181,7 @@ export class MetadataParser {
             modified: frontmatter.modified,
             body,
             notes: frontmatter.notes,
-            notesFile: this.normalizeFrontmatterString(frontmatter.notesFile ?? frontmatter.notes_file),
+            notesFile: this.normalizeFrontmatterPath(frontmatter.notesFile ?? frontmatter.notes_file),
             synopsis: this.normalizeFrontmatterString(frontmatter.synopsis),
             corkboardNote: this.parseBooleanFlag(frontmatter.corkboardNote ?? (frontmatter.corkboard_note as boolean | undefined)),
             corkboardNoteColor: this.normalizeFrontmatterString(frontmatter.corkboardNoteColor ?? frontmatter.corkboard_note_color),
@@ -196,6 +202,7 @@ export class MetadataParser {
             beatsheet: frontmatter.beatsheet,
             arcPoint,
             arcAnchor: arcPoint,
+            realizedBy: this.normalizeFrontmatterString(frontmatter.realizedBy ?? frontmatter.realized_by),
         };
     }
 
@@ -219,6 +226,13 @@ export class MetadataParser {
         }
         // objects, arrays, symbols, etc. → undefined (never leak to Obsidian APIs)
         return undefined;
+    }
+
+    private static normalizeFrontmatterPath(value: unknown): string | undefined {
+        const normalized = this.normalizeFrontmatterString(value);
+        if (!normalized) return undefined;
+        const match = normalized.match(/^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/);
+        return match ? match[1].split('#')[0].trim() : normalized;
     }
 
     private static parseSetupPayoffLabels(value: unknown): Record<string, string> | undefined {
@@ -327,6 +341,13 @@ export class MetadataParser {
                 } else {
                     delete frontmatter[key];
                 }
+                continue;
+            }
+            if (key === 'notesFile') {
+                const path = coerceString(value).trim();
+                const serialized = _writeSceneFieldsAsWikilinks ? toWikilink(path) : path;
+                if (serialized) frontmatter[key] = serialized;
+                else delete frontmatter[key];
                 continue;
             }
             if (key === 'location') {
@@ -468,7 +489,9 @@ export class MetadataParser {
         const setupPayoffLabels = this.parseSetupPayoffLabels(scene.setup_payoff_labels);
         if (setupPayoffLabels) fm.setup_payoff_labels = setupPayoffLabels;
         if (scene.notes) fm.notes = scene.notes;
-        if (scene.notesFile) fm.notesFile = scene.notesFile;
+        if (scene.notesFile) {
+            fm.notesFile = _writeSceneFieldsAsWikilinks ? toWikilink(scene.notesFile) : scene.notesFile;
+        }
         if (scene.synopsis) fm.synopsis = scene.synopsis;
         if (scene.corkboardNote) fm.corkboardNote = true;
         if (scene.corkboardNoteColor) fm.corkboardNoteColor = scene.corkboardNoteColor;
@@ -481,6 +504,7 @@ export class MetadataParser {
         if (scene.color) fm.color = scene.color;
         if (scene.beatsheet) fm.beatsheet = scene.beatsheet;
         if (scene.arcPoint ?? scene.arcAnchor) fm.arcPoint = true;
+        if (scene.realizedBy) fm.realizedBy = scene.realizedBy;
         if (scene.inactive) fm.inactive = true;
         if (scene.codexLinks && Object.keys(scene.codexLinks).some(k => scene.codexLinks![k]?.length)) {
             fm.codexLinks = scene.codexLinks;
@@ -673,7 +697,7 @@ export class MetadataParser {
      * (and optionally markdown task lines) before tokenising so production
      * wordcounts match what will actually be exported.
      */
-    private static countWords(text: string): number {
+    private static countWords(text: string, locale: StoryLineLocale = _wordcountLocale): number {
         if (!text) return 0;
         let working = text;
         // Issue #78 — strip Obsidian comment blocks first (multiline, non-greedy)
@@ -693,7 +717,7 @@ export class MetadataParser {
             .replace(/[*_~`]/g, '')
             .trim();
         if (!cleaned) return 0;
-        return tokenizeWords(cleaned, resolveLocale(_wordcountLocale, cleaned, DEFAULT_STORYLINE_LOCALE)).length;
+        return tokenizeWords(cleaned, resolveLocale(locale, cleaned, DEFAULT_STORYLINE_LOCALE)).length;
     }
 
     /**

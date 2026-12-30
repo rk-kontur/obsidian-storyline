@@ -1,6 +1,4 @@
-/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unused-vars -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
-import { scopeFilter, volumeScopeFilterKey } from '../utils/volumeScope';
-import { getProjectVolumes, VolumeDividerTracker } from '../utils/volumes';
+/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unused-vars -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 import { Editor, ItemView, WorkspaceLeaf, WorkspaceSplit, MarkdownRenderer, TFile, setIcon, Notice, Menu } from 'obsidian';
 import { EditorView, Decoration } from '@codemirror/view';
 import { RangeSetBuilder, StateEffect, Compartment, EditorSelection } from '@codemirror/state';
@@ -10,13 +8,17 @@ import { SceneManager } from '../services/SceneManager';
 import { renderViewSwitcher } from '../components/ViewSwitcher';
 import { cloneSceneFilter, FiltersComponent } from '../components/Filters';
 import { applyMobileClass, isMobile, isPhone, isTablet } from '../components/MobileAdapter';
-import { buildFormattingToolbar } from '../components/FormattingToolbar';
+import { buildFormattingToolbar, toggleBold, toggleItalic } from '../components/FormattingToolbar';
 import { compareActChapter, getActDisplayLabel } from '../utils/actChapter';
 import SceneCardsPlugin from '../main';
 import { MANUSCRIPT_VIEW_TYPE } from '../constants';
 import { openStructureLabelModal } from '../components/StructureLabelModal';
 import { getChapterDisplayLabel } from '../utils/actChapter';
 import { findCommentSourceOffset } from '../components/CommentsPanel';
+import { runAsyncCallback } from '../utils/asyncCallback';
+import { removeInlineStyleProperty, applyStaticStyleClasses } from '../utils/staticStyles';
+import { filterScenesByVolume, getScopedVolume, getVolumeScopeKey } from '../utils/volumeScope';
+import { projectVolumes, VolumeDividerTracker } from '../utils/volumeBands'; // fork: volume bands
 
 /**
  * Discussion #183 — module-level cursor/scroll snapshot.
@@ -47,6 +49,8 @@ export class ManuscriptView extends ItemView {
     private rootContainer: HTMLElement | null = null;
     private scrollArea: HTMLElement | null = null;
     private footerEl: HTMLElement | null = null;
+    private editorMaximizeObservers: Map<string, MutationObserver> = new Map();
+    private manuscriptWorkspaceLeaf: HTMLElement | null = null;
     private filtersComponent: FiltersComponent | null = null;
     private currentFilter: SceneFilter = {};
     private currentSort: SortConfig = { field: 'sequence', direction: 'asc' };
@@ -136,6 +140,7 @@ export class ManuscriptView extends ItemView {
         container.addClass('story-line-manuscript-container');
         applyMobileClass(container);
         this.rootContainer = container;
+        this.manuscriptWorkspaceLeaf = this.containerEl.closest('.workspace-leaf');
 
         await this.sceneManager.initialize();
         this.renderView(container);
@@ -150,15 +155,17 @@ export class ManuscriptView extends ItemView {
         this.detachAllEmbedded();
         this.focusObserver?.disconnect();
         this.lazyObserver?.disconnect();
+        this.manuscriptWorkspaceLeaf?.classList.remove('sl-manuscript-has-maximized-editor');
+        this.manuscriptWorkspaceLeaf = null;
         this.focusObserver = null;
         this.lazyObserver = null;
         // Clean up focus mode body class and CSS variables on close
         const body = activeDocument.body;
         body.removeClass('sl-focus-active-global');
         body.removeClass('sl-focus-has-darken');
-        body.style.removeProperty('--sl-focus-toolbar-opacity');
-        body.style.removeProperty('--sl-focus-bg');
-        body.style.removeProperty('--sl-focus-filter');
+        removeInlineStyleProperty(body, '--sl-focus-toolbar-opacity');
+        removeInlineStyleProperty(body, '--sl-focus-bg');
+        removeInlineStyleProperty(body, '--sl-focus-filter');
     }
 
 
@@ -193,9 +200,24 @@ export class ManuscriptView extends ItemView {
             ro.disconnect();
         }
         this.editorResizeObservers.clear();
+        for (const [, observer] of this.editorMaximizeObservers) {
+            observer.disconnect();
+        }
+        this.editorMaximizeObservers.clear();
+        this.manuscriptWorkspaceLeaf?.classList.remove('sl-manuscript-has-maximized-editor');
         this.mountingPaths.clear();
         this.editorMountPromises.clear();
         this._lazyMounting = false;
+    }
+
+    private updateMaximizedEditorClass(): void {
+        const hasMaximizedEditor = !!this.manuscriptWorkspaceLeaf?.querySelector(
+            '.sl-manuscript-embedded-split .workspace-leaf.is-maximized',
+        );
+        this.manuscriptWorkspaceLeaf?.classList.toggle(
+            'sl-manuscript-has-maximized-editor',
+            hasMaximizedEditor,
+        );
     }
 
     /** Clear the lazy-mounting flag only if no mounts remain in flight. */
@@ -301,7 +323,7 @@ export class ManuscriptView extends ItemView {
         // Formatting toolbar (hidden until an editor is focused)
         if (this.plugin.settings.showFormattingToolbar) {
             this.fmtToolbar = container.createDiv('sl-fmt-toolbar');
-            this.fmtToolbar.setCssStyles({ display: 'none' });
+            applyStaticStyleClasses(this.fmtToolbar, [{ property: "display", className: "sl-generated-style-display-none" }]);
             this.buildFormattingToolbar(this.fmtToolbar);
         }
 
@@ -338,7 +360,7 @@ export class ManuscriptView extends ItemView {
                     break;
                 }
             }
-            if (this.fmtToolbar) this.fmtToolbar.setCssStyles({ display: '' });
+            if (this.fmtToolbar) applyStaticStyleClasses(this.fmtToolbar, [], { display: '' });
         });
         this.scrollArea.addEventListener('focusout', () => {
             // Discussion #183 — capture the cursor + scroll position the
@@ -349,7 +371,7 @@ export class ManuscriptView extends ItemView {
                 if (!this.scrollArea?.contains(activeDocument.activeElement)) {
                     this._hasActiveFocus = false;
                     this.activeLeaf = null;
-                    if (this.fmtToolbar) this.fmtToolbar.setCssStyles({ display: 'none' });
+                    if (this.fmtToolbar) applyStaticStyleClasses(this.fmtToolbar, [{ property: "display", className: "sl-generated-style-display-none" }]);
                 }
             }, 100);
         });
@@ -365,7 +387,9 @@ export class ManuscriptView extends ItemView {
 
     /** Build a cache key from the current filter + sort configuration */
     private computeFilterKey(): string {
-        return JSON.stringify(this.currentFilter) + '|' + JSON.stringify(this.currentSort) + '|' + volumeScopeFilterKey(this.app, this.sceneManager.activeProject?.filePath, this.currentFilter); // fork: volume acts in the key
+        return JSON.stringify(this.currentFilter) + '|' + JSON.stringify(this.currentSort)
+            + '|' + getVolumeScopeKey(this.app, this.sceneManager.activeProject)
+            + '|' + JSON.stringify(getScopedVolume(this.app, this.sceneManager.activeProject)?.acts ?? []); // fork: edited acts invalidate the cache
     }
 
     private scheduleManuscriptViewStateSave(): void {
@@ -405,7 +429,8 @@ export class ManuscriptView extends ItemView {
         ) {
             scenes = this._lastScenes;
         } else {
-            scenes = this.sceneManager.queryService.getFilteredScenes(scopeFilter(this.app, this.sceneManager.activeProject?.filePath, this.currentFilter), this.currentSort)
+            scenes = filterScenesByVolume(this.app, this.sceneManager.activeProject,
+                this.sceneManager.queryService.getFilteredScenes(this.currentFilter, this.currentSort))
                 .filter(s => !s.corkboardNote);
 
             // When user picks a non-structural sort (e.g. "title"), respect it
@@ -467,7 +492,7 @@ export class ManuscriptView extends ItemView {
 
         const kmSort = this.currentSort?.field; // fork: band end only in structural order
         const kmStructural = !kmSort || kmSort === 'sequence' || kmSort === 'status';
-        const volumeTracker = new VolumeDividerTracker(getProjectVolumes(this.app, this.sceneManager.activeProject?.filePath), { bandEnd: true }); // fork: band end
+        const volumeTracker = new VolumeDividerTracker(projectVolumes(this.sceneManager.activeProject), { bandEnd: true }); // fork
         for (const scene of scenes) {
             // fork: scenes without act end the volume band (no act divider of their own)
             if (scene.act === undefined && kmStructural && volumeTracker.renderBefore(this.scrollArea, undefined)) {
@@ -655,7 +680,7 @@ export class ManuscriptView extends ItemView {
 
             // Initial height seed so the absolute-positioned workspace-leaf
             // chain has a viewport for CM6 to render into.
-            splitEl.setCssStyles({ height: '300px' });
+            applyStaticStyleClasses(splitEl, [{ property: "height", className: "sl-generated-style-height-300px" }]);
 
             const leaf = this.app.workspace.createLeafInParent(split, 0);
 
@@ -676,6 +701,16 @@ export class ManuscriptView extends ItemView {
             }
 
             this.embeddedLeaves.set(filePath, leaf);
+            const embeddedWorkspaceLeaf = splitEl.querySelector('.workspace-leaf');
+            if (embeddedWorkspaceLeaf) {
+                const observer = new MutationObserver(() => this.updateMaximizedEditorClass());
+                observer.observe(embeddedWorkspaceLeaf, {
+                    attributes: true,
+                    attributeFilter: ['class'],
+                });
+                this.editorMaximizeObservers.set(filePath, observer);
+                this.updateMaximizedEditorClass();
+            }
             this.releaseMount(filePath, mountId);
 
             // Inject the atomic-links extension into the CM6 editor
@@ -715,8 +750,8 @@ export class ManuscriptView extends ItemView {
                     write: (h) => {
                         if (h > 0) {
                             const px = Math.ceil(h) + 'px';
-                            splitEl.setCssStyles({ height: px });
-                            container.setCssStyles({ height: px });
+                            applyStaticStyleClasses(splitEl, [], { height: px });
+                            applyStaticStyleClasses(container, [], { height: px });
                         }
                         syncing = false;
                     },
@@ -780,6 +815,15 @@ export class ManuscriptView extends ItemView {
             // fire too late (after the view is being torn down), so we
             // also listen on the CM6 content element directly.
             if (cmContent) {
+                cmContent.addEventListener('keydown', (event: KeyboardEvent) => {
+                    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+                    const key = event.key.toLowerCase();
+                    if (key !== 'b' && key !== 'i') return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (key === 'b') toggleBold(this.getCmView(leaf));
+                    else toggleItalic(this.getCmView(leaf));
+                });
                 cmContent.addEventListener('blur', () => {
                     this.editingScenePath = filePath;
                     this.captureCurrentState();
@@ -932,7 +976,7 @@ export class ManuscriptView extends ItemView {
     /** Build the search & replace panel (hidden until toggled). */
     private buildSearchPanel(container: HTMLElement): void {
         const panel = container.createDiv('sl-manuscript-search');
-        panel.setCssStyles({ display: 'none' });
+        applyStaticStyleClasses(panel, [{ property: "display", className: "sl-generated-style-display-none" }]);
         this.searchPanel = panel;
 
         const row = panel.createDiv('sl-manuscript-search-row');
@@ -996,11 +1040,11 @@ export class ManuscriptView extends ItemView {
 
         const replaceBtn = replaceRow.createEl('button', { cls: 'sl-manuscript-search-btn', attr: { 'aria-label': 'Replace this match', title: 'Replace' } });
         setIcon(replaceBtn, 'replace');
-        replaceBtn.addEventListener('click', () => this.replaceCurrent());
+        replaceBtn.addEventListener('click', () => runAsyncCallback(() => this.replaceCurrent()));
 
         const replaceAllBtn = replaceRow.createEl('button', { cls: 'sl-manuscript-search-btn', attr: { 'aria-label': 'Replace all matches', title: 'Replace all' } });
         setIcon(replaceAllBtn, 'check-check');
-        replaceAllBtn.addEventListener('click', () => this.replaceAll());
+        replaceAllBtn.addEventListener('click', () => runAsyncCallback(() => this.replaceAll()));
 
         // Wire up input events
         input.addEventListener('input', () => this.runSearch());
@@ -1028,7 +1072,7 @@ export class ManuscriptView extends ItemView {
     toggleSearch(): void {
         if (!this.searchPanel) return;
         const open = this.searchPanel.style.display === 'none';
-        this.searchPanel.setCssStyles({ display: open ? '' : 'none' });
+        applyStaticStyleClasses(this.searchPanel, [], { display: open ? '' : 'none' });
         if (open) {
             this.searchInput?.focus();
             this.searchInput?.select();
@@ -1047,7 +1091,7 @@ export class ManuscriptView extends ItemView {
     /** Close the search panel. */
     private closeSearch(): void {
         this.searchNavigationToken++;
-        this.searchPanel?.setCssStyles({ display: 'none' });
+        ((styleElement) => { if (styleElement == null) return; applyStaticStyleClasses(styleElement, [{ property: "display", className: "sl-generated-style-display-none" }]); })(this.searchPanel);
         this.clearSearchHighlights();
         this.searchMatches = [];
         this.searchMatchTotal = 0;
@@ -1108,11 +1152,11 @@ export class ManuscriptView extends ItemView {
         // Use the same scene list currently rendered in the manuscript
         // (respects active filters/sort) so search scope matches what the
         // user sees.
-        const scenes = this._lastScenes.length > 0
+        const scenes = filterScenesByVolume(this.app, this.sceneManager.activeProject, this._lastScenes.length > 0
             ? this._lastScenes
             : this.sceneManager.queryService
-                .getFilteredScenes(scopeFilter(this.app, this.sceneManager.activeProject?.filePath, this.currentFilter), this.currentSort)
-                .filter(s => !s.corkboardNote);
+                .getFilteredScenes(this.currentFilter, this.currentSort)
+                .filter(s => !s.corkboardNote));
 
         for (const scene of scenes) {
             const text = this.getSceneText(scene.filePath);
@@ -1325,10 +1369,10 @@ export class ManuscriptView extends ItemView {
         // Re-use cached scene list when filter/sort hasn't changed (avoids
         // re-filtering during editing when refresh() is called frequently)
         const key = this.computeFilterKey();
-        const scenes = (key === this._lastFilterKey && this._lastScenes.length > 0)
+        const scenes = filterScenesByVolume(this.app, this.sceneManager.activeProject, (key === this._lastFilterKey && this._lastScenes.length > 0)
             ? this._lastScenes
-            : this.sceneManager.queryService.getFilteredScenes(scopeFilter(this.app, this.sceneManager.activeProject?.filePath, this.currentFilter), this.currentSort)
-                .filter(s => !s.corkboardNote);
+            : this.sceneManager.queryService.getFilteredScenes(this.currentFilter, this.currentSort)
+                .filter(s => !s.corkboardNote));
         let totalWords = 0;
         let totalChars = 0;
         for (const s of scenes) {
@@ -1373,10 +1417,10 @@ export class ManuscriptView extends ItemView {
             body.removeClass('sl-focus-active-global');
             body.removeClass('sl-focus-has-darken');
             body.removeClass('sl-focus-dim-text');
-            body.style.removeProperty('--sl-focus-toolbar-opacity');
-            body.style.removeProperty('--sl-focus-bg');
-            body.style.removeProperty('--sl-focus-filter');
-            body.style.removeProperty('--sl-focus-text-opacity');
+            removeInlineStyleProperty(body, '--sl-focus-toolbar-opacity');
+            removeInlineStyleProperty(body, '--sl-focus-bg');
+            removeInlineStyleProperty(body, '--sl-focus-filter');
+            removeInlineStyleProperty(body, '--sl-focus-text-opacity');
         }
     }
 
@@ -1709,4 +1753,4 @@ export class ManuscriptView extends ItemView {
         void mountAndFocus();
     }
 }
-/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unused-vars -- end of file-wide suppression block opened at line 1 */
+/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unused-vars -- end of file-wide suppression block opened at line 1 */

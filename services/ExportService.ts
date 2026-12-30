@@ -1,9 +1,7 @@
-/* eslint-disable @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion, no-useless-escape -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
+/* eslint-disable @typescript-eslint/no-unnecessary-type-assertion, no-useless-escape -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 import { StoryLineProject } from '../models/StoryLineProject';
 import { SceneManager } from './SceneManager';
 import { compareActChapter, getActDisplayLabel, getChapterDisplayLabel } from '../utils/actChapter';
-import { actNumber } from '../utils/volumes'; // fork: volume act rule
-import { filterArcPointsForExport, volumeExportLabel } from '../utils/exportFork'; // fork: Arc Point filter, volume file name
 import { CharacterManager } from './CharacterManager';
 import { LocationManager } from './LocationManager';
 import { SLMarkdownToDocxConverter, SLDocxSettings, SLObsidianFontSettings } from './DocxConverter';
@@ -14,10 +12,14 @@ import { getRoleDisplay, relationDisplayLabel } from '../models/Character';
 import { StoryLocation } from '../models/Location';
 import { normalizeIndentWidth } from '../utils/manualIndent';
 import { renderManualIndentPreview } from './ManualIndentExtension';
+import { runAsyncCallback } from '../utils/asyncCallback';
+import { projectVolumes, volumeForAct } from '../utils/volumeBands'; // fork: volume choice of the dialog
+import { volumeExportLabel, volumeExportTitle } from '../utils/exportFork'; // fork
+import { applyStaticStyleClasses } from '../utils/staticStyles';
 
 export type ExportFormat = 'md' | 'json' | 'html' | 'csv' | 'docx' | 'pdf';
 export type ExportScope = 'manuscript' | 'outline';
-export type ExportRangeField = 'sequence' | 'chapter' | 'act';
+export type ExportRangeField = 'sequence' | 'chapter';
 
 export interface ExportRange {
     field: ExportRangeField;
@@ -34,10 +36,10 @@ export interface ExportOptions {
     includeCorkboardNotes?: boolean;
     /** Include inactive / parked scenes in the export (default false). */
     includeInactiveScenes?: boolean;
-    /** Fork: include Arc Points (scenes with `arcAnchor`); default true, as before. */
+    /** Include Arc Point planning scenes in the export (default true). */
     includeArcPoints?: boolean;
-    /** Fork: title of the exported volume, used in the file name instead of the act list. */
-    volumeTitle?: string;
+    /** Fork: id of the volume to export (only the scenes of its acts); '' or unset exports all volumes. */
+    volumeId?: string;
 }
 
 /**
@@ -57,7 +59,7 @@ export class ExportService {
         numberScenesOnExport: false,
         includeCorkboardNotes: false,
         includeInactiveScenes: false,
-        includeArcPoints: true, // fork: default keeps Arc Points, as before
+        includeArcPoints: true,
     };
     private separatorType: 'blank' | 'asterisks' | 'custom' = 'blank';
     private separatorCustom = '';
@@ -158,19 +160,26 @@ export class ExportService {
             { activeState: this.exportOptions.includeInactiveScenes ? 'all' : 'active' },
             { field: 'sequence', direction: 'asc' }
         )];
+        // fork: the volume chosen in the Export dialog, without scenes outside its acts (e.g. the Prologue)
+        const volumes = projectVolumes(this.sceneManager.activeProject);
+        const volumeId = this.exportOptions.volumeId;
+        if (volumeId && volumes.some(v => v.id === volumeId)) {
+            scenes = scenes.filter(s => volumeForAct(volumes, s.act)?.id === volumeId);
+        }
         // Issue #87: corkboard / sticky notes should not appear in manuscript
         // or outline exports unless the user explicitly opts in.
         if (!this.exportOptions.includeCorkboardNotes) {
             scenes = scenes.filter(s => !this.isCorkboardNoteScene(s));
         }
-        scenes = filterArcPointsForExport(scenes, this.exportOptions.includeArcPoints !== false); // fork: Include arc points
+        if (!this.exportOptions.includeArcPoints) {
+            scenes = scenes.filter(scene => !scene.arcAnchor);
+        }
         if (this.exportRange) {
             const selectedRanges = this.exportRange.sequenceRanges;
             scenes = scenes.filter(scene => {
-                const field = this.exportRange!.field;
-                const rawValue = field === 'sequence' ? scene.sequence : field === 'act' ? scene.act : scene.chapter;
+                const rawValue = this.exportRange!.field === 'sequence' ? scene.sequence : scene.chapter;
                 if (rawValue === undefined) return false;
-                const value = field === 'act' ? (actNumber(rawValue) ?? NaN) : Number(rawValue); // fork: act rule of the volume scope ("05" = 5, "" is no act)
+                const value = Number(rawValue);
                 return Number.isFinite(value) && selectedRanges.some(range =>
                     value >= range.start && value <= range.end
                 );
@@ -191,13 +200,14 @@ export class ExportService {
     }
 
     private getExportLabel(scope: ExportScope): string {
-        const base = scope === 'manuscript' ? 'Manuscript' : 'Outline';
+        const scopeLabel = scope === 'manuscript' ? 'Manuscript' : 'Outline';
+        const base = volumeExportLabel(scopeLabel, // fork: volume title in the file name
+            volumeExportTitle(projectVolumes(this.sceneManager.activeProject), this.exportOptions.volumeId ?? '')) ?? scopeLabel;
         if (!this.exportRange) return base;
-        if (this.exportRange.field === 'act') { const label = volumeExportLabel(base, this.exportOptions.volumeTitle); if (label) return label; } // fork: volume title
         const rangeText = this.exportRange.sequenceRanges
             .map(range => range.start === range.end ? String(range.start) : `${range.start}-${range.end}`)
             .join(',');
-        const rangeLabel = this.exportRange.field === 'sequence' ? 'Scenes' : this.exportRange.field === 'act' ? 'Acts' : 'Chapters';
+        const rangeLabel = this.exportRange.field === 'sequence' ? 'Scenes' : 'Chapters';
         return `${base} - ${rangeLabel} ${rangeText}`;
     }
 
@@ -678,7 +688,7 @@ ${body}
 
     private async renderSceneBodyHtml(scene: Scene): Promise<string> {
         const container = activeDocument.body.createDiv();
-        container.setCssStyles({ position: 'fixed', left: '-10000px', top: '0', width: '1200px' });
+        applyStaticStyleClasses(container, [{ property: "position", className: "sl-generated-style-position-fixed" }, { property: "left", className: "sl-generated-style-left-10000px" }, { property: "top", className: "sl-generated-style-top-0" }, { property: "width", className: "sl-generated-style-width-1200px" }]);
         const component = new Component();
         const body = scene.body?.trim() ?? '';
         try {
@@ -812,7 +822,7 @@ ${body}
 
     private async renderMermaidDiagramPng(source: string, sourcePath: string): Promise<string | null> {
         const container = activeDocument.body.createDiv();
-        container.setCssStyles({ position: 'fixed', left: '-10000px', top: '0', width: '1200px' });
+        applyStaticStyleClasses(container, [{ property: "position", className: "sl-generated-style-position-fixed" }, { property: "left", className: "sl-generated-style-left-10000px" }, { property: "top", className: "sl-generated-style-top-0" }, { property: "width", className: "sl-generated-style-width-1200px" }]);
         const component = new Component();
         let svgUrl: string | null = null;
         try {
@@ -1493,13 +1503,7 @@ ${body}
                 };
 
                 // Hide the webview off-screen
-                webview.setCssStyles({
-                    position: 'fixed',
-                    left: '-9999px',
-                    top: '-9999px',
-                    width: '1px',
-                    height: '1px',
-                });
+                applyStaticStyleClasses(webview, [{ property: "position", className: "sl-generated-style-position-fixed" }, { property: "left", className: "sl-generated-style-left-9999px" }, { property: "top", className: "sl-generated-style-top-9999px" }, { property: "width", className: "sl-generated-style-width-1px" }, { property: "height", className: "sl-generated-style-height-1px" }]);
 
                 // Security: no node integration inside the webview
                 webview.setAttribute('nodeintegration', 'false');
@@ -1518,7 +1522,7 @@ ${body}
                     resolve(null);
                 }, 15000);
 
-                webview.addEventListener('dom-ready', async () => {
+                webview.addEventListener('dom-ready',  () => runAsyncCallback(async () => {
                     try {
                         // Short delay for rendering / images
                         await new Promise(r => window.setTimeout(r, 500));
@@ -1545,7 +1549,7 @@ ${body}
                         cleanup();
                         resolve(null);
                     }
-                });
+                }));
 
                 webview.addEventListener('did-fail-load', () => {
                     window.clearTimeout(timer);
@@ -1650,4 +1654,4 @@ ${body}
 </html>`;
     }
 }
-/* eslint-enable @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion, no-useless-escape -- end of file-wide suppression block opened at line 1 */
+/* eslint-enable @typescript-eslint/no-unnecessary-type-assertion, no-useless-escape -- end of file-wide suppression block opened at line 1 */

@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unused-vars, no-useless-escape -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
+/* eslint-disable no-useless-escape -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 /**
  * LinkScanner — extracts [[wikilinks]] AND plain-text character/location
  * mentions from scene body text and classifies each as a known character,
@@ -831,7 +831,7 @@ export class LinkScanner {
             // reverse-lookup only scanned scene body text. (Issue #213)
             const scene = this.sceneCache.get(filePath);
             if (scene?.codexLinks) {
-                for (const [_catId, names] of Object.entries(scene.codexLinks)) {
+                for (const names of Object.values(scene.codexLinks)) {
                     if (!Array.isArray(names)) continue;
                     for (const name of names) {
                         if (!name) continue;
@@ -959,4 +959,4 @@ export class LinkScanner {
         return h.toString(36);
     }
 }
-/* eslint-enable @typescript-eslint/no-unused-vars, no-useless-escape -- end of file-wide suppression block opened at line 1 */
+/* eslint-enable no-useless-escape -- end of file-wide suppression block opened at line 1 */

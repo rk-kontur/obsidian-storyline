@@ -3,7 +3,7 @@ import type SceneCardsPlugin from '../main';
 import type { EntityReference } from '../services/LinkScanner';
 import { hydrateUniversalFieldsFromTopLevel, mirrorUniversalFieldsToTopLevel } from '../services/FieldTemplateService';
 import { CUSTOM_SECTION_KEY_SEP, normalizeField, type CustomSection } from './CustomSectionsRenderer';
-import { scopeSceneRefs } from '../utils/volumeScope'; // fork: volume scope
+import { scopeSceneRefs } from '../utils/volumeScopeExtras'; // fork: volume scope
 import { renderScopeHiddenNote, scopeHiddenText } from './VolumeScopeNotes'; // fork: volume scope notes
 
 type EntityKind = 'character' | 'location' | 'codex';

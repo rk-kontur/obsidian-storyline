@@ -8,14 +8,15 @@
 // Navigator keeps upstream's behaviour exactly (these helpers are not used).
 //
 // The scope (local storage + the project's `volumes:`) is resolved once per
-// render with resolveNavigatorScope (one read of each); everything else here
+// render with resolveNavigatorScope ; everything else here
 // is pure, so filtering on every search keystroke reads nothing per scene.
 
 import type { App } from 'obsidian';
 import type { Scene } from '../models/Scene';
 import { compareActChapter } from './actChapter';
-import { actInVolumeScope, getScopedVolume } from './volumeScope';
-import type { VolumeDef } from './volumes';
+import type { StoryLineProject } from '../models/StoryLineProject';
+import { actInVolume, scopedVolume } from './volumeScopeExtras';
+import type { VolumeDef } from './volumeBands';
 
 export interface NavigatorScope {
     /** Selected volume, undefined = "All volumes" (or no volumes): upstream behaviour. */
@@ -26,17 +27,14 @@ export interface NavigatorScope {
     inOwn: (scene: Scene) => boolean;
 }
 
-/** Resolve the volume scope once (one local storage read, one project frontmatter read). */
-export function resolveNavigatorScope(app: App, projectFilePath: string | undefined | null): NavigatorScope {
-    const volume = getScopedVolume(app, projectFilePath);
+/** Resolve the volume scope once (one local storage read). */
+export function resolveNavigatorScope(app: App, project: StoryLineProject | null): NavigatorScope {
+    const volume = scopedVolume(app, project);
     if (!volume) return { volume, inList: () => true, inOwn: () => true };
-    // Same rule as volumeScopePredicate (keepUnassigned true / false), built
-    // from the volume already read instead of reading the scope twice more.
-    const noAct = (s: Scene) => s.act === undefined || s.act === '';
     return {
         volume,
-        inList: (s) => noAct(s) || actInVolumeScope(volume, s.act),
-        inOwn: (s) => !noAct(s) && actInVolumeScope(volume, s.act),
+        inList: (s) => actInVolume(volume, s.act),
+        inOwn: (s) => actInVolume(volume, s.act, false),
     };
 }
 

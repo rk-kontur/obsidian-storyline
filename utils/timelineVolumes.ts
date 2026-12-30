@@ -14,7 +14,8 @@
 //   order the acts interleave, so there are no volume bands and placeholders
 //   stay at the end, as upstream renders them.
 
-import { actNumber, VolumeDef, VolumeDividerTracker } from './volumes';
+import { VolumeDividerTracker, type VolumeDef } from './volumeBands';
+import { getVolumeActNumber } from './volumes';
 
 /** Defined acts without a scene in the base list (upstream compares Number(act)). */
 export function emptyTimelineActs(definedActs: number[], baseSceneActs: unknown[]): number[] {
@@ -47,7 +48,7 @@ export function emptyTimelineVolumes(
     const candidates = scoped ? [scoped] : (actOrder ? volumes : []);
     const used = new Set<number>();
     for (const a of baseSceneActs) {
-        const n = actNumber(a);
+        const n = getVolumeActNumber(a);
         if (n !== undefined) used.add(n);
     }
     const placeholders = new Set(emptyActs.map(Number));

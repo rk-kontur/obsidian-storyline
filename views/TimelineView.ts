@@ -1,19 +1,11 @@
-/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unused-vars -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
+/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unused-vars -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 import { openConfirmModal } from '../components/ConfirmModal';
-import { enhanceStructureModal } from '../components/StructureModalSections';
 import { SceneManager } from '../services/SceneManager';
 import { SceneCardComponent } from '../components/SceneCard';
-import { getProjectVolumes, VolumeDividerTracker } from '../utils/volumes';
-import { getOffPageLines, isOffPage, orderByZone } from '../utils/pageZones';
-import { sceneCharacterNames } from '../utils/sceneCharacters';
-import { linkKey } from '../utils/linkKey'; // fork: shared link/name key
-import { defaultActForScope, getScopedVolume, placeInFullList, renderVolumeScopeSelect, scopeActs, scopeFilter } from '../utils/volumeScope';
-import { emptyTimelineActs, emptyTimelineVolumes, firstVolumeAct, mergeByAct, renderEmptyVolumeEntry } from '../utils/timelineVolumes';
-import type { VolumeDef } from '../utils/volumes';
-import { ArcFilterMode, arcFilterQuery, loadArcFilter, renderArcFilterToggle, renderArcPointBadge, saveArcFilter } from '../components/ArcPointUI';
 import { InspectorComponent } from '../components/Inspector';
 import { QuickAddModal } from '../components/QuickAddModal';
 import { openStructureLabelModal } from '../components/StructureLabelModal';
+import { openVolumesEditor } from '../components/VolumesEditor';
 import { ShiftDatesModal } from '../components/ShiftDatesModal';
 import { renderViewSwitcher } from '../components/ViewSwitcher';
 import { enableDragToPan } from '../components/DragToPan';
@@ -26,8 +18,16 @@ import { ButtonComponent, DropdownComponent, ItemView, Menu, Modal, Notice, Sett
 import * as obsidian from 'obsidian';
 import { BUILTIN_BEAT_SHEETS, getTimelineGroupKey, Scene, SceneStatus, TIMELINE_MODES, TIMELINE_MODE_ICONS, TIMELINE_MODE_LABELS, TimelineMode, formatSceneLength, getStatusOrder, resolveStatusCfg } from '../models/Scene';
 import { getActDisplayLabel, getChapterDisplayLabel } from '../utils/actChapter';
-import { makePlotlineColorResolver, applyPlotlineStripe, type PlotlineColorResolver } from '../utils/plotlineColor';
 import { parseSceneLocations } from '../services/MetadataParser';
+import { runAsyncCallback } from '../utils/asyncCallback';
+import { applyStaticStyleClasses } from '../utils/staticStyles';
+import { filterScenesByVolume } from '../utils/volumeScope';
+import { defaultActForScope, placeInFullList, scopeActs, scopedVolume } from '../utils/volumeScopeExtras'; // fork
+import { projectVolumes, VolumeDividerTracker, type VolumeDef } from '../utils/volumeBands'; // fork
+import { emptyTimelineActs, emptyTimelineVolumes, firstVolumeAct, mergeByAct, renderEmptyVolumeEntry } from '../utils/timelineVolumes'; // fork
+import { renderArcPointFilter, type ArcPointFilterMode } from '../components/Filters';
+import { applyPlotlineStripe, makePlotlineColorResolver, type PlotlineColorResolver } from '../utils/plotlineColor';
+import { isSectionCollapsed, rememberSectionState } from '../settings';
 
 /**
  * Timeline ordering mode
@@ -57,26 +57,24 @@ export class TimelineView extends ItemView {
     private rootContainer: HTMLElement | null = null;
     private _pendingRefresh: number | null = null;
     private cardComponent: SceneCardComponent;
-    /** Arc Point filter (fork): 'all' | 'scenes' | 'arcPoints' */
-    private arcFilter: ArcFilterMode = 'all';
     private _lastCacheVersion = -1;
     /** When true, display multi-lane swimlane view instead of single-column */
     private swimlaneMode = false;
     /** How to group lanes in swimlane mode */
     private swimlaneGroupBy: SwimlaneGroupBy = 'pov';
-    /** Plotline colours for the current render, null when off (Settings → Colors) */
-    private plotlineColors: PlotlineColorResolver | null = null;
     /** Whether to sort by reading order (sequence) or chronological order */
     private timelineOrder: TimelineOrder = 'reading';
+    private timelineArcFilter: ArcPointFilterMode = 'all';
+    private plotlineColorResolver: PlotlineColorResolver | null = null;
 
     constructor(leaf: WorkspaceLeaf, plugin: SceneCardsPlugin, sceneManager: SceneManager) {
         super(leaf);
         this.plugin = plugin;
         this.sceneManager = sceneManager;
         this.cardComponent = new SceneCardComponent(plugin);
-        this.arcFilter = loadArcFilter(plugin.app, 'timelineArcFilter');
         // Restore persisted filter states from settings
         this.timelineOrder = plugin.settings.timelineOrder === 'chronological' ? 'chronological' : 'reading';
+        this.timelineArcFilter = plugin.settings.timelineArcFilter || 'all';
         this.swimlaneMode = plugin.settings.timelineSwimlaneMode ?? false;
         this.swimlaneGroupBy = (plugin.settings.timelineSwimlaneGroupBy as SwimlaneGroupBy) ?? 'pov';
     }
@@ -97,6 +95,7 @@ export class TimelineView extends ItemView {
     async onOpen(): Promise<void> {
         this.plugin.storyLeaf = this.leaf;
         this.timelineOrder = this.plugin.settings.timelineOrder === 'chronological' ? 'chronological' : 'reading';
+        this.timelineArcFilter = this.plugin.settings.timelineArcFilter || 'all';
         const container = this.containerEl.children[1] as HTMLElement;
         container.empty();
         container.addClass('story-line-timeline-container');
@@ -110,16 +109,14 @@ export class TimelineView extends ItemView {
     async onClose(): Promise<void> {}
 
     /**
-     * fork: acts of the scenes upstream would render (volume scope, no Arc
-     * Point filter, without corkboard notes). Decides which acts and volumes
-     * are empty. `shown` (the rendered list) is reused when no Arc Point
-     * filter is set.
+     * fork: acts of the scenes in the volume scope without the Arc Point
+     * filter and corkboard notes. Decides which acts and volumes are empty.
+     * `shown` (the rendered list) is reused when no Arc Point filter is set.
      */
     private kmBaseSceneActs(shown: Scene[]): unknown[] {
-        if (this.arcFilter === 'all') return shown.map(scene => scene.act);
-        return this.sceneManager.queryService.getFilteredScenes(
-            scopeFilter(this.app, this.sceneManager.activeProject?.filePath, undefined),
-        ).filter(scene => !this.isNoteScene(scene)).map(scene => scene.act);
+        if (this.timelineArcFilter === 'all') return shown.map(scene => scene.act);
+        return filterScenesByVolume(this.app, this.sceneManager.activeProject, this.sceneManager.queryService.getFilteredScenes(undefined))
+            .filter(scene => !this.isNoteScene(scene)).map(scene => scene.act);
     }
 
     /** fork: the Arc Point filter hides every scene. */
@@ -129,10 +126,10 @@ export class TimelineView extends ItemView {
 
     /** fork: swimlane mode, a selected volume without scenes: band (Reading order) and empty card. */
     private kmRenderEmptyScopedVolume(parent: HTMLElement, shown: Scene[]): boolean {
-        const projectPath = this.sceneManager.activeProject?.filePath;
-        const vol = emptyTimelineVolumes([], getScopedVolume(this.app, projectPath), this.kmBaseSceneActs(shown), [], false)[0];
+        const project = this.sceneManager.activeProject;
+        const vol = emptyTimelineVolumes([], scopedVolume(this.app, project), this.kmBaseSceneActs(shown), [], false)[0];
         if (!vol) return false;
-        const tracker = new VolumeDividerTracker(this.timelineOrder !== 'chronological' ? getProjectVolumes(this.app, projectPath) : []);
+        const tracker = new VolumeDividerTracker(this.timelineOrder !== 'chronological' ? projectVolumes(project) : []);
         renderEmptyVolumeEntry(parent, vol, tracker, act => this.openQuickAdd(act));
         return true;
     }
@@ -210,6 +207,13 @@ export class TimelineView extends ItemView {
             this.refresh();
         });
 
+        renderArcPointFilter(controls, this.timelineArcFilter, mode => {
+            this.timelineArcFilter = mode;
+            this.plugin.settings.timelineArcFilter = mode;
+            void this.plugin.saveSettings();
+            this.refresh();
+        });
+
         // Swimlane group-by dropdown (only visible in swimlane mode)
         if (this.swimlaneMode) {
             const groupSelect = controls.createEl('select', {
@@ -236,15 +240,6 @@ export class TimelineView extends ItemView {
                 this.refresh();
             });
         }
-
-        renderVolumeScopeSelect(controls, this.plugin); // fork: shared volume scope
-
-        // Arc Points filter toggle (All / Scenes / Arc Points)
-        renderArcFilterToggle(controls, this.arcFilter, (mode) => {
-            this.arcFilter = mode;
-            saveArcFilter(this.app, 'timelineArcFilter', mode);
-            this.refresh();
-        });
 
         // Zoom controls
         const zoomOut = controls.createEl('button', {
@@ -278,10 +273,10 @@ export class TimelineView extends ItemView {
         });
         obsidian.setIcon(refreshBtn, 'refresh-cw');
         attachTooltip(refreshBtn, 'Refresh');
-        refreshBtn.addEventListener('click', async () => {
+        refreshBtn.addEventListener('click',  () => runAsyncCallback(async () => {
             await this.sceneManager.initialize();
             this.refresh();
-        });
+        }));
 
         // Main content area (timeline + inspector)
         const mainArea = container.createDiv('story-line-main-area');
@@ -295,19 +290,19 @@ export class TimelineView extends ItemView {
 
         // Inspector sidebar
         const inspectorEl = mainArea.createDiv('story-line-inspector-panel');
-        inspectorEl.setCssStyles({ display: 'none' });
+        applyStaticStyleClasses(inspectorEl, [{ property: "display", className: "sl-generated-style-display-none" }]);
         this.inspectorComponent = new InspectorComponent(
             inspectorEl,
             this.plugin,
             this.sceneManager,
             {
-                onEdit: (scene) => this.openScene(scene),
-                onDelete: (scene) => this.deleteScene(scene),
+                onEdit: (scene) => runAsyncCallback(() => this.openScene(scene)),
+                onDelete: (scene) => runAsyncCallback(() => this.deleteScene(scene)),
                 onRefresh: () => this.refresh(),
-                onStatusChange: async (scene, status) => {
+                onStatusChange:  (scene, status) => runAsyncCallback(async () => {
                     await this.sceneManager.updateScene(scene.filePath, { status });
                     this.refresh();
-                },
+                }),
             }
         );
     }
@@ -318,12 +313,12 @@ export class TimelineView extends ItemView {
         if (existing) existing.remove();
 
         const timelineEl = container.createDiv('story-line-timeline');
-        this.plotlineColors = makePlotlineColorResolver(this.plugin, 'timeline');
+        this.plotlineColorResolver = makePlotlineColorResolver(this.plugin, 'timeline');
         const sortField = this.timelineOrder === 'chronological' ? 'chronologicalOrder' : 'chapter';
-        const scenes = this.sceneManager.queryService.getFilteredScenes(
-            scopeFilter(this.app, this.sceneManager.activeProject?.filePath, arcFilterQuery(this.arcFilter)),
+        const scenes = filterScenesByVolume(this.app, this.sceneManager.activeProject, this.sceneManager.queryService.getFilteredScenes(
+            this.timelineArcFilter === 'all' ? undefined : { arcAnchorFilter: this.timelineArcFilter },
             { field: sortField, direction: 'asc' }
-        ).filter(scene => !this.isNoteScene(scene));
+        )).filter(scene => !this.isNoteScene(scene));
 
         // Precompute date/time validation flags for each scene index so rendering is consistent
         // Scenes with non-linear timeline modes (flashback, dream, mythic, etc.) are exempt from
@@ -393,7 +388,8 @@ export class TimelineView extends ItemView {
         });
 
         // Also get defined acts so we can show empty act dividers
-        const definedActs = scopeActs(this.app, this.sceneManager.activeProject?.filePath, this.sceneManager.getDefinedActs()); // fork: volume scope
+        const kmProject = this.sceneManager.activeProject;
+        const definedActs = scopeActs(this.app, kmProject, this.sceneManager.getDefinedActs()); // fork: volume scope
         const actsWithScenes = new Set<number>();
         const kmBaseActs = this.kmBaseSceneActs(scenes); // fork: emptiness ignores the Arc Point filter
         for (const a of kmBaseActs) {
@@ -401,12 +397,12 @@ export class TimelineView extends ItemView {
         }
         // fork: empty volumes get a placeholder (with band in act order)
         const kmActOrder = this.timelineOrder !== 'chronological';
-        const kmVolumes = getProjectVolumes(this.app, this.sceneManager.activeProject?.filePath);
-        const kmEmptyVolumes = emptyTimelineVolumes(kmVolumes, getScopedVolume(this.app, this.sceneManager.activeProject?.filePath),
+        const kmVolumes = projectVolumes(kmProject);
+        const kmEmptyVolumes = emptyTimelineVolumes(kmVolumes, scopedVolume(this.app, kmProject),
             kmBaseActs, emptyTimelineActs(definedActs, kmBaseActs), kmActOrder);
 
         // fork: the Arc Point filter hides every scene of the (scoped) list
-        const kmFilteredAll = this.arcFilter !== 'all' && scenes.length === 0 && kmBaseActs.length > 0;
+        const kmFilteredAll = this.timelineArcFilter !== 'all' && scenes.length === 0 && kmBaseActs.length > 0;
 
         if (scenes.length === 0 && definedActs.length === 0 && kmEmptyVolumes.length === 0) { // fork: + empty volumes
             if (kmFilteredAll) { this.kmRenderFilterHint(timelineEl); return; } // fork
@@ -450,7 +446,7 @@ export class TimelineView extends ItemView {
             autoScrollRAF = window.requestAnimationFrame(loop);
         };
         const stopAutoScroll = () => {
-            if (autoScrollRAF) { cancelAnimationFrame(autoScrollRAF); autoScrollRAF = null; }
+            if (autoScrollRAF) { window.cancelAnimationFrame(autoScrollRAF); autoScrollRAF = null; }
         };
 
         // Attach auto-scroll helpers to the main-area element so entries can call them
@@ -484,7 +480,7 @@ export class TimelineView extends ItemView {
 
             if (this.timelineOrder === 'chronological') {
                 // Chronological order is a single global counter — flat 1..N is correct.
-                // fork: `scenes` may be scoped (volume / Arc Point filter); renumber the FULL list.
+                // fork: `scenes` may be filtered (volume / Arc Points); renumber the FULL list.
                 const full = placeInFullList(
                     this.sceneManager.queryService.getFilteredScenes(undefined, { field: 'chronologicalOrder', direction: 'asc' })
                         .filter(sc => !this.isNoteScene(sc)),
@@ -607,14 +603,14 @@ export class TimelineView extends ItemView {
             if (!kmFilteredAll) this.kmRenderFilterHint(timelineEl);
             return;
         }
-
         // fork: volume bands only in act order (Reading order); chronological order interleaves the acts
         const volumeTracker = new VolumeDividerTracker(kmActOrder ? kmVolumes : [], { bandEnd: true });
+
         const renderTLItem = (item: TLItem) => {
             if (item.kind === 'empty-volume') { // fork
                 renderEmptyVolumeEntry(track, item.volume, volumeTracker, act => this.openQuickAdd(act));
             } else if (item.kind === 'divider') {
-                volumeTracker.renderBefore(track, item.actNum);
+                volumeTracker.renderBefore(track, item.actNum); // fork
                 const divider = track.createDiv('timeline-act-divider');
                 divider.createSpan({ cls: 'timeline-act-label', text: item.actLabel });
                 if (item.actNum !== undefined) {
@@ -722,17 +718,17 @@ export class TimelineView extends ItemView {
         if (existing) existing.remove();
 
         const timelineEl = container.createDiv('story-line-timeline swimlane-timeline');
-        this.plotlineColors = makePlotlineColorResolver(this.plugin, 'timeline');
+        this.plotlineColorResolver = makePlotlineColorResolver(this.plugin, 'timeline');
         enableDragToPan(timelineEl);
         const sortField = this.timelineOrder === 'chronological' ? 'chronologicalOrder' : 'chapter';
-        const scenes = this.sceneManager.queryService.getFilteredScenes(
-            scopeFilter(this.app, this.sceneManager.activeProject?.filePath, arcFilterQuery(this.arcFilter)),
+        const scenes = filterScenesByVolume(this.app, this.sceneManager.activeProject, this.sceneManager.queryService.getFilteredScenes(
+            this.timelineArcFilter === 'all' ? undefined : { arcAnchorFilter: this.timelineArcFilter },
             { field: sortField, direction: 'asc' }
-        ).filter(scene => !this.isNoteScene(scene));
+        )).filter(scene => !this.isNoteScene(scene));
 
         if (scenes.length === 0) {
             if (this.kmRenderEmptyScopedVolume(timelineEl, scenes)) return; // fork
-            if (this.arcFilter !== 'all' && this.kmBaseSceneActs(scenes).length > 0) { this.kmRenderFilterHint(timelineEl); return; } // fork
+            if (this.timelineArcFilter !== 'all' && this.kmBaseSceneActs(scenes).length > 0) { this.kmRenderFilterHint(timelineEl); return; } // fork
             const empty = timelineEl.createDiv('story-line-empty');
             empty.createEl('p', { text: 'No scenes found.' });
             empty.createEl('p', { text: 'Click "+ new scene" to create your first scene.' });
@@ -745,10 +741,15 @@ export class TimelineView extends ItemView {
             const keys = this.getSceneLaneKeys(scene);
             for (const k of keys) laneKeysSet.add(k);
         }
-        // fork: when grouped by plotline, off page lanes go last and are tinted
-        const laneOffPage = (this.swimlaneGroupBy === 'plotline' || this.swimlaneGroupBy === 'tag')
-            ? getOffPageLines(this.app, this.sceneManager.activeProject?.filePath) : new Set<string>();
-        const laneKeys = orderByZone(Array.from(laneKeysSet).sort(), laneOffPage).keys;
+        let laneKeys = Array.from(laneKeysSet).sort();
+        const usesPlotlineLanes = this.swimlaneGroupBy === 'plotline' || this.swimlaneGroupBy === 'tag';
+        if (usesPlotlineLanes) {
+            const isOffPage = (lane: string) => this.plugin.arcManager.getByName(lane)?.offPage === true;
+            laneKeys = [
+                ...laneKeys.filter(lane => !isOffPage(lane)),
+                ...laneKeys.filter(isOffPage),
+            ];
+        }
         if (laneKeys.length === 0) laneKeys.push('(none)');
 
         // 2. Build row definitions — one row per scene in sequence order,
@@ -781,8 +782,8 @@ export class TimelineView extends ItemView {
         // 3. Build the grid container
         const grid = timelineEl.createDiv('swimlane-grid');
         //    CSS grid: first column = sequence axis, then one column per lane
-        const colTemplate = `80px repeat(${laneKeys.length}, minmax(180px, 1fr))`;
-        grid.setCssStyles({ gridTemplateColumns: colTemplate });
+        const colTemplate = `80px repeat(${laneKeys.length}, minmax(180px, 280px))`;
+        applyStaticStyleClasses(grid, [], { gridTemplateColumns: colTemplate });
 
         // 4. Sticky header row
         // Corner cell (sequence axis header)
@@ -790,15 +791,16 @@ export class TimelineView extends ItemView {
         corner.textContent = '#';
 
         // Lane headers
-        const plotlineColors = (this.swimlaneGroupBy === 'plotline' || this.swimlaneGroupBy === 'tag')
-            ? this.plotlineColors : null;
         for (const lane of laneKeys) {
             const header = grid.createDiv('swimlane-lane-header');
-            if (isOffPage(laneOffPage, lane)) header.addClass('sl-km-off-page');
             header.textContent = lane;
             header.setAttribute('title', lane);
-            if (plotlineColors?.has(lane)) {
-                const laneColor = plotlineColors.color(lane);
+            if (usesPlotlineLanes && this.plugin.arcManager.getByName(lane)?.offPage === true) {
+                header.addClass('swimlane-lane-off-page');
+            }
+            // fork: plotline lanes tinted in the plotline's colour
+            if (usesPlotlineLanes && this.plotlineColorResolver?.has(lane)) {
+                const laneColor = this.plotlineColorResolver.color(lane);
                 header.setCssStyles({
                     borderLeft: `4px solid ${laneColor}`,
                     background: `color-mix(in srgb, ${laneColor} 20%, var(--background-secondary))`,
@@ -808,13 +810,13 @@ export class TimelineView extends ItemView {
 
         // 5. Render each row
         // fork: volume bands only in act order (Reading order)
-        const volumeTracker = new VolumeDividerTracker(this.timelineOrder !== 'chronological' ? getProjectVolumes(this.app, this.sceneManager.activeProject?.filePath) : [], { bandEnd: true });
+        const volumeTracker = new VolumeDividerTracker(this.timelineOrder !== 'chronological' ? projectVolumes(this.sceneManager.activeProject) : [], { bandEnd: true });
         for (const row of rows) {
             if (row.type === 'act-divider') {
-                volumeTracker.renderBefore(grid, row.actNum, '1 / -1');
+                volumeTracker.renderBefore(grid, row.actNum, '1 / -1'); // fork
                 // Act divider spans the full width
                 const divider = grid.createDiv('swimlane-act-divider');
-                divider.setCssStyles({ gridColumn: `1 / -1` });
+                applyStaticStyleClasses(divider, [{ property: "grid-column", className: "sl-generated-style-grid-column-1-1" }]);
                 if (row.actNum !== undefined) {
                     const addBtn = divider.createEl('button', {
                         cls: 'timeline-act-add-btn clickable-icon',
@@ -864,7 +866,9 @@ export class TimelineView extends ItemView {
             for (let laneIdx = 0; laneIdx < laneKeys.length; laneIdx++) {
                 const lane = laneKeys[laneIdx];
                 const cell = grid.createDiv('swimlane-lane-cell');
-                if (isOffPage(laneOffPage, lane)) cell.addClass('sl-km-off-page');
+                if (usesPlotlineLanes && this.plugin.arcManager.getByName(lane)?.offPage === true) {
+                    cell.addClass('swimlane-lane-off-page');
+                }
 
                 if (sceneKeySet.has(lane)) {
                     // Multi-value groups (characters / plotlines) render the scene in every matching lane.
@@ -883,8 +887,9 @@ export class TimelineView extends ItemView {
             case 'pov':
                 return [scene.pov || '(no POV)'];
             case 'character':
-                // fork: the POV character gets the scene in its lane too
-                if (sceneCharacterNames(scene).length > 0) return this.cleanLaneKeys(sceneCharacterNames(scene));
+                if (scene.characters?.length || scene.pov) {
+                    return this.cleanLaneKeys([...(scene.characters || []), ...(scene.pov ? [scene.pov] : [])]);
+                }
                 return ['(no character)'];
             case 'location':
                 return parseSceneLocations(scene.location).length > 0
@@ -901,17 +906,16 @@ export class TimelineView extends ItemView {
 
     private cleanLaneKeys(values: string[]): string[] {
         const seen = new Set<string>();
+        const result: string[] = [];
         for (const value of values) {
             const trimmed = String(value || '').trim();
-            if (trimmed) seen.add(trimmed);
+            const normalized = trimmed.toLowerCase();
+            if (normalized && !seen.has(normalized)) {
+                seen.add(normalized);
+                result.push(trimmed);
+            }
         }
-        return Array.from(seen);
-    }
-
-    /** fork: scene characters without the POV character, which the card already shows as "POV: …". */
-    private kmCharactersWithoutPov(scene: Scene): string[] {
-        const characters = scene.characters ?? [];
-        return scene.pov ? characters.filter(c => linkKey(c) !== linkKey(scene.pov)) : characters;
+        return result;
     }
 
     /**
@@ -926,14 +930,19 @@ export class TimelineView extends ItemView {
 
         // Card
         const card = cell.createDiv('timeline-card swimlane-card');
-        if (this.plotlineColors) applyPlotlineStripe(card, scene.tags, this.plotlineColors);
+        applyPlotlineStripe(card, scene.tags, this.plotlineColorResolver);
         if (this.selectedScene?.filePath === scene.filePath) {
             card.addClass('selected');
         }
         card.dataset.path = scene.filePath;
 
         card.createDiv({ cls: 'timeline-card-title', text: scene.title || 'Untitled' });
-        renderArcPointBadge(card, scene);
+
+        if (scene.arcAnchor) {
+            const arcBadge = card.createDiv({ cls: 'scene-card-arc-point-badge' });
+            obsidian.setIcon(arcBadge.createSpan(), 'diamond');
+            arcBadge.createSpan({ text: ' Arc point' });
+        }
 
         // Timeline mode badge (for non-linear scenes)
         const slMode = scene.timeline_mode || 'linear';
@@ -949,14 +958,15 @@ export class TimelineView extends ItemView {
 
         const meta = card.createDiv('timeline-card-meta');
         // Show the field that is NOT the grouping field (avoid redundancy)
-        const showPov = this.swimlaneGroupBy !== 'pov' && !!scene.pov;
-        if (showPov) {
+        if (this.swimlaneGroupBy !== 'pov' && scene.pov) {
             meta.createSpan({ cls: 'timeline-card-pov', text: `POV: ${scene.pov}` });
         }
-        // fork: without the POV character when the card shows it as "POV: …"
-        const metaChars = showPov ? this.kmCharactersWithoutPov(scene) : (scene.characters ?? []);
-        if (this.swimlaneGroupBy !== 'character' && metaChars.length) {
-            meta.createSpan({ cls: 'timeline-card-pov', text: metaChars.join(', ') });
+        if (this.swimlaneGroupBy !== 'character' && scene.characters?.length) {
+            const povName = scene.pov?.trim().toLowerCase();
+            const characters = this.cleanLaneKeys(scene.characters).filter(character => character.toLowerCase() !== povName);
+            if (characters.length > 0) {
+                meta.createSpan({ cls: 'timeline-card-pov', text: characters.join(', ') });
+            }
         }
         const sceneLocations = parseSceneLocations(scene.location);
         if (this.swimlaneGroupBy !== 'location' && sceneLocations.length > 0) {
@@ -972,7 +982,7 @@ export class TimelineView extends ItemView {
         const footer = card.createDiv('timeline-card-footer');
         const statusCfg = resolveStatusCfg(scene.status || 'idea');
         const statusBadge = footer.createSpan({ cls: 'timeline-card-status', text: statusCfg.label });
-        statusBadge.setCssStyles({ color: statusCfg.color });
+        applyStaticStyleClasses(statusBadge, [], { color: statusCfg.color });
 
         if (scene.wordcount || scene.charcount) {
             const unit = this.plugin.settings.countUnit === 'chars' ? 'chars' : 'words';
@@ -994,10 +1004,7 @@ export class TimelineView extends ItemView {
             this.showContextMenu(scene, e);
         });
 
-        card.setCssStyles({
-            transform: `scale(${this.zoomLevel})`,
-            transformOrigin: 'left top',
-        });
+        applyStaticStyleClasses(card, [{ property: "transform-origin", className: "sl-generated-style-transform-origin-left-top" }], { transform: `scale(${this.zoomLevel})` });
     }
 
     /**
@@ -1056,7 +1063,7 @@ export class TimelineView extends ItemView {
             setDropIndex(null);
             refreshDropIndicators();
         });
-        entry.addEventListener('drop', async (e) => {
+        entry.addEventListener('drop',  (e) => runAsyncCallback(async () => {
             e.preventDefault();
             // Stop auto-scroll
             (entry.closest('.story-line-main-area') as unknown as { _slStopAutoScroll?: () => void } | null)?._slStopAutoScroll?.();
@@ -1067,7 +1074,7 @@ export class TimelineView extends ItemView {
                 const actualDrop = ((entry.closest('.timeline-track') as unknown as { _slDropIndex?: number } | null)?._slDropIndex) ?? i;
                 await handleDrop(from, actualDrop);
             }
-        });
+        }));
 
         // Left column: sequence badge + date/time (clickable to edit)
         const seqCol = entry.createDiv('timeline-entry-seq');
@@ -1105,7 +1112,7 @@ export class TimelineView extends ItemView {
         // Right column: card
         const cardCol = entry.createDiv('timeline-entry-card');
         const card = cardCol.createDiv('timeline-card');
-        if (this.plotlineColors) applyPlotlineStripe(card, scene.tags, this.plotlineColors);
+        applyPlotlineStripe(card, scene.tags, this.plotlineColorResolver);
 
         // Apply custom scene color as background tint
         if (scene.color && /^#[0-9a-fA-F]{6}$/.test(scene.color)) {
@@ -1114,7 +1121,6 @@ export class TimelineView extends ItemView {
         }
 
         card.createDiv({ cls: 'timeline-card-title', text: scene.title || 'Untitled' });
-        renderArcPointBadge(card, scene);
 
         // Timeline mode badge (for non-linear scenes)
         const tlMode = scene.timeline_mode || 'linear';
@@ -1174,7 +1180,7 @@ export class TimelineView extends ItemView {
             cls: 'timeline-card-status',
             text: statusCfg.label,
         });
-        statusBadge.setCssStyles({ color: statusCfg.color });
+        applyStaticStyleClasses(statusBadge, [], { color: statusCfg.color });
 
         if (scene.wordcount || scene.charcount) {
             const unit = this.plugin.settings.countUnit === 'chars' ? 'chars' : 'words';
@@ -1184,11 +1190,10 @@ export class TimelineView extends ItemView {
             });
         }
 
-        // Characters (fork: without the POV character, it is already shown as "POV: …")
-        const timelineChars = this.kmCharactersWithoutPov(scene);
-        if (timelineChars.length) {
+        // Characters
+        if (scene.characters?.length) {
             const chars = card.createDiv('timeline-card-chars');
-            timelineChars.forEach(c => {
+            scene.characters.forEach(c => {
                 chars.createSpan({ cls: 'timeline-char-tag', text: c });
             });
         }
@@ -1210,10 +1215,7 @@ export class TimelineView extends ItemView {
             this.showContextMenu(scene, e);
         });
 
-        card.setCssStyles({
-            transform: `scale(${this.zoomLevel})`,
-            transformOrigin: 'left center',
-        });
+        applyStaticStyleClasses(card, [{ property: "transform-origin", className: "sl-generated-style-transform-origin-left-center" }], { transform: `scale(${this.zoomLevel})` });
     }
 
     /**
@@ -1418,12 +1420,12 @@ export class TimelineView extends ItemView {
      */
     private openQuickAdd(presetAct?: number): void {
         // fork: while a volume is selected, new scenes start in its first act
-        presetAct = presetAct ?? defaultActForScope(this.app, this.sceneManager.activeProject?.filePath);
+        presetAct = presetAct ?? defaultActForScope(this.app, this.sceneManager.activeProject);
         const modal = new QuickAddModal(
             this.app,
             this.plugin,
             this.sceneManager,
-            async (sceneData, openAfter) => {
+             (sceneData, openAfter) => runAsyncCallback(async () => {
                 if (presetAct !== undefined) {
                     sceneData.act = presetAct;
                 }
@@ -1445,7 +1447,7 @@ export class TimelineView extends ItemView {
                 if (openAfter) {
                     await this.app.workspace.getLeaf('tab').openFile(file, { state: { mode: 'source', source: false } });
                 }
-            }
+            })
         );
         modal.open();
     }
@@ -1453,20 +1455,42 @@ export class TimelineView extends ItemView {
     /**
      * Open the structure modal to add/remove acts, chapters, and apply beat sheet templates
      */
-    private openStructureModal(): void {
+    openStructureModal(): void {
         const modal = new Modal(this.app);
         modal.titleEl.setText('Manage story structure');
+        modal.modalEl.addClass('storyline-structure-modal');
 
         const { contentEl } = modal;
 
+        new Setting(contentEl)
+            .setName('Volumes')
+            .setDesc('Group acts into book volumes.')
+            .addButton(button => button.setButtonText('Manage volumes').onClick(() => {
+                modal.close();
+                openVolumesEditor(this.plugin);
+            }));
+        const createSection = (title: string, key: string, defaultOpen: boolean): HTMLElement => {
+            const details = contentEl.createEl('details', { cls: 'structure-modal-section' });
+            if (!isSectionCollapsed(this.plugin.settings, `structure:${key}`, !defaultOpen)) {
+                details.setAttribute('open', '');
+            }
+            details.addEventListener('toggle', () => {
+                const collapsed = !details.open;
+                rememberSectionState(this.plugin.settings, `structure:${key}`, collapsed);
+                if (this.plugin.settings.sectionDefaultState === 'remember') void this.plugin.saveSettings();
+            });
+            details.createEl('summary', { text: title });
+            return details.createDiv('structure-modal-section-content');
+        };
+
         // ── Beat Sheet Templates section ──
-        contentEl.createEl('h3', { text: 'Beat sheet templates' });
-        contentEl.createEl('p', {
+        const templatesSection = createSection('Beat sheet templates', 'beat-sheets', true);
+        templatesSection.createEl('p', {
             cls: 'setting-item-description',
             text: 'Apply a template to pre-populate your act/chapter structure with named beats.'
         });
 
-        const templateGrid = contentEl.createDiv('beat-sheet-list');
+        const templateGrid = templatesSection.createDiv('beat-sheet-list');
         for (const template of BUILTIN_BEAT_SHEETS) {
             const row = templateGrid.createDiv('beat-sheet-row');
 
@@ -1505,22 +1529,22 @@ export class TimelineView extends ItemView {
             });
 
             const applyBtn = row.createEl('button', { text: 'Apply', cls: 'mod-cta beat-sheet-apply-btn' });
-            applyBtn.addEventListener('click', async () => {
+            applyBtn.addEventListener('click',  () => runAsyncCallback(async () => {
                 await this.sceneManager.applyBeatSheet(template);
                 renderActsList();
                 renderChaptersList();
                 new Notice(`Applied "${template.name}" template`);
-            });
+            }));
         }
 
         // ── Acts section ──
-        contentEl.createEl('h3', { text: 'Acts' });
-        contentEl.createEl('p', {
+        const actsSection = createSection('Acts', 'acts', true);
+        actsSection.createEl('p', {
             cls: 'setting-item-description',
             text: 'Define acts for your story. Empty acts appear on the timeline even without scenes.'
         });
 
-        const actsList = contentEl.createDiv('structure-list');
+        const actsList = actsSection.createDiv('structure-list');
         const scenesPerAct = new Map<number, number>();
         for (const scene of this.sceneManager.getAllScenes()) {
             if (scene.act !== undefined) {
@@ -1561,20 +1585,20 @@ export class TimelineView extends ItemView {
                     // Create inline edit on the row, then position with insertBefore.
                     const labelSpan = row.querySelector('.structure-label') as HTMLElement;
                     if (!labelSpan) return;
-                    labelSpan.setCssStyles({ display: 'none' });
+                    applyStaticStyleClasses(labelSpan, [{ property: "display", className: "sl-generated-style-display-none" }]);
                     const editInput = row.createEl('input', { type: 'text', cls: 'structure-label-input' });
                     editInput.value = label || '';
                     editInput.placeholder = 'E.g. Setup, confrontation???';
                     row.insertBefore(editInput, labelSpan.nextSibling);
                     editInput.focus();
-                    const commitEdit = async () => {
+                    const commitEdit = () => runAsyncCallback(async () => {
                         await this.sceneManager.setActLabel(act, editInput.value);
                         renderActsList();
-                    };
+                    });
                     editInput.addEventListener('blur', commitEdit);
                     editInput.addEventListener('keydown', (e: KeyboardEvent) => {
                         if (e.key === 'Enter') { e.preventDefault(); editInput.blur(); }
-                        if (e.key === 'Escape') { labelSpan.setCssStyles({ display: '' }); editInput.remove(); }
+                        if (e.key === 'Escape') { applyStaticStyleClasses(labelSpan, [], { display: '' }); editInput.remove(); }
                     });
                 });
 
@@ -1583,10 +1607,10 @@ export class TimelineView extends ItemView {
                     attr: { 'aria-label': `Remove Act ${act}` }
                 });
                 removeBtn.textContent = '×';
-                removeBtn.addEventListener('click', async () => {
+                removeBtn.addEventListener('click',  () => runAsyncCallback(async () => {
                     await this.sceneManager.removeAct(act);
                     renderActsList();
-                });
+                }));
 
                 // Description textarea
                 const descArea = wrapper.createEl('textarea', {
@@ -1597,26 +1621,26 @@ export class TimelineView extends ItemView {
                 let descCommitTimer: number | null = null;
                 descArea.addEventListener('input', () => {
                     // Auto-grow
-                    descArea.setCssStyles({ height: "auto" });
+                    applyStaticStyleClasses(descArea, [{ property: "height", className: "sl-generated-style-height-auto" }]);
 
-                    descArea.setCssStyles({ height: descArea.scrollHeight + 'px' });
+                    applyStaticStyleClasses(descArea, [], { height: descArea.scrollHeight + 'px' });
                     // Debounced save
                     if (descCommitTimer) window.clearTimeout(descCommitTimer);
-                    descCommitTimer = window.setTimeout(async () => {
+                    descCommitTimer = window.setTimeout( () => runAsyncCallback(async () => {
                         await this.sceneManager.setActDescription(act, descArea.value);
-                    }, 600);
+                    }), 600);
                 });
                 // Initial auto-grow
                 window.setTimeout(() => {
-                    descArea.setCssStyles({ height: "auto" });
+                    applyStaticStyleClasses(descArea, [{ property: "height", className: "sl-generated-style-height-auto" }]);
 
-                    descArea.setCssStyles({ height: descArea.scrollHeight + 'px' });
+                    applyStaticStyleClasses(descArea, [], { height: descArea.scrollHeight + 'px' });
                 }, 0);
             }
         };
         renderActsList();
 
-        const addActRow = contentEl.createDiv('structure-add-row');
+        const addActRow = actsSection.createDiv('structure-add-row');
         new Setting(addActRow)
             .setName('Add acts')
             .setDesc('Enter act numbers (e.g. "1,2,3,4,5")')
@@ -1643,13 +1667,13 @@ export class TimelineView extends ItemView {
             });
 
         // ── Chapters section ──
-        contentEl.createEl('h3', { text: 'Chapters' });
-        contentEl.createEl('p', {
+        const chaptersSection = createSection('Chapters', 'chapters', true);
+        chaptersSection.createEl('p', {
             cls: 'setting-item-description',
             text: 'Define chapters. Empty chapters appear when grouping by chapter.'
         });
 
-        const chaptersList = contentEl.createDiv('structure-list');
+        const chaptersList = chaptersSection.createDiv('structure-list');
 
         const renderChaptersList = () => {
             chaptersList.empty();
@@ -1689,20 +1713,20 @@ export class TimelineView extends ItemView {
                     if (input) { input.focus(); return; }
                     const labelSpan = row.querySelector('.structure-label') as HTMLElement;
                     if (!labelSpan) return;
-                    labelSpan.setCssStyles({ display: 'none' });
+                    applyStaticStyleClasses(labelSpan, [{ property: "display", className: "sl-generated-style-display-none" }]);
                     const editInput = row.createEl('input', { type: 'text', cls: 'structure-label-input' });
                     editInput.value = label || '';
                     editInput.placeholder = 'E.g. The journey begins???';
                     row.insertBefore(editInput, labelSpan.nextSibling);
                     editInput.focus();
-                    const commitEdit = async () => {
+                    const commitEdit = () => runAsyncCallback(async () => {
                         await this.sceneManager.setChapterLabel(ch, editInput.value);
                         renderChaptersList();
-                    };
+                    });
                     editInput.addEventListener('blur', commitEdit);
                     editInput.addEventListener('keydown', (e: KeyboardEvent) => {
                         if (e.key === 'Enter') { e.preventDefault(); editInput.blur(); }
-                        if (e.key === 'Escape') { labelSpan.setCssStyles({ display: '' }); editInput.remove(); }
+                        if (e.key === 'Escape') { applyStaticStyleClasses(labelSpan, [], { display: '' }); editInput.remove(); }
                     });
                 });
 
@@ -1711,11 +1735,11 @@ export class TimelineView extends ItemView {
                     attr: { 'aria-label': `Remove Chapter ${ch}` }
                 });
                 removeBtn.textContent = '×';
-                removeBtn.addEventListener('click', async () => {
+                removeBtn.addEventListener('click',  () => runAsyncCallback(async () => {
                     await this.sceneManager.removeChapter(ch);
                     await this.sceneManager.initialize();
                     renderChaptersList();
-                });
+                }));
 
                 // Description textarea
                 const descArea = wrapper.createEl('textarea', {
@@ -1725,24 +1749,24 @@ export class TimelineView extends ItemView {
                 descArea.value = desc;
                 let descCommitTimer: number | null = null;
                 descArea.addEventListener('input', () => {
-                    descArea.setCssStyles({ height: "auto" });
+                    applyStaticStyleClasses(descArea, [{ property: "height", className: "sl-generated-style-height-auto" }]);
 
-                    descArea.setCssStyles({ height: descArea.scrollHeight + 'px' });
+                    applyStaticStyleClasses(descArea, [], { height: descArea.scrollHeight + 'px' });
                     if (descCommitTimer) window.clearTimeout(descCommitTimer);
-                    descCommitTimer = window.setTimeout(async () => {
+                    descCommitTimer = window.setTimeout( () => runAsyncCallback(async () => {
                         await this.sceneManager.setChapterDescription(ch, descArea.value);
-                    }, 600);
+                    }), 600);
                 });
                 window.setTimeout(() => {
-                    descArea.setCssStyles({ height: "auto" });
+                    applyStaticStyleClasses(descArea, [{ property: "height", className: "sl-generated-style-height-auto" }]);
 
-                    descArea.setCssStyles({ height: descArea.scrollHeight + 'px' });
+                    applyStaticStyleClasses(descArea, [], { height: descArea.scrollHeight + 'px' });
                 }, 0);
             }
         };
         renderChaptersList();
 
-        const addChapterRow = contentEl.createDiv('structure-add-row');
+        const addChapterRow = chaptersSection.createDiv('structure-add-row');
         let createScenesForChapters = false;
         new Setting(addChapterRow)
             .setName('Add chapters')
@@ -1813,8 +1837,6 @@ export class TimelineView extends ItemView {
             this.refresh();
         });
 
-        // Fork: regroup into collapsible sections (Volumes, Acts, Chapters, Templates)
-        enhanceStructureModal(modal, { app: this.app, projectFilePath: this.sceneManager.activeProject?.filePath, getDefinedActs: () => this.sceneManager.getDefinedActs() });
         modal.open();
     }
 
@@ -1887,7 +1909,7 @@ export class TimelineView extends ItemView {
                 dd.onChange((v: string) => {
                     timelineMode = v as TimelineMode;
                     // Show/hide strand field based on mode
-                    strandSetting.settingEl.setCssStyles({ display: (v === 'parallel' || v === 'frame') ? '' : 'none' });
+                    applyStaticStyleClasses(strandSetting.settingEl, [], { display: (v === 'parallel' || v === 'frame') ? '' : 'none' });
                 });
             });
 
@@ -1901,7 +1923,7 @@ export class TimelineView extends ItemView {
                     .onChange((v: string) => (timelineStrand = v));
             });
         // Only show strand field for parallel/frame modes
-        strandSetting.settingEl.setCssStyles({ display: (timelineMode === 'parallel' || timelineMode === 'frame') ? '' : 'none' });
+        applyStaticStyleClasses(strandSetting.settingEl, [], { display: (timelineMode === 'parallel' || timelineMode === 'frame') ? '' : 'none' });
 
         new Setting(modal.contentEl)
             .addButton((btn: ButtonComponent) => {
@@ -1975,7 +1997,7 @@ export class TimelineView extends ItemView {
         // Coalesce rapid calls into a single rAF, but never skip —
         // data may have changed again since the last queued render.
         if (this._pendingRefresh) {
-            cancelAnimationFrame(this._pendingRefresh);
+            window.cancelAnimationFrame(this._pendingRefresh);
         }
         this._pendingRefresh = window.requestAnimationFrame(() => {
             this._pendingRefresh = null;
@@ -2032,4 +2054,4 @@ export class TimelineView extends ItemView {
         });
     }
 }
-/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unused-vars -- end of file-wide suppression block opened at line 1 */
+/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unused-vars -- end of file-wide suppression block opened at line 1 */

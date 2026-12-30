@@ -1,18 +1,19 @@
-/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
+/* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 import { ItemView, WorkspaceLeaf, Menu, TFile, setIcon } from 'obsidian';
-import { renderVolumeScopeSelect } from '../utils/volumeScope'; // fork: shared volume scope
+import { renderVolumeScopeSelect } from '../components/VolumeScopeSelect'; // fork: shared volume scope
 import { collectChapterChips, collectTagChips, emptyListMessage, filterOutsideVolume, outsideVolumeHint, resolveNavigatorScope, volumeProgressLabel, volumeProgressTooltip, type NavigatorScope } from '../utils/navigatorVolume'; // fork: navigator with volumes
-import { getProjectVolumes, VolumeDividerTracker } from '../utils/volumes';
+import { projectVolumes, VolumeDividerTracker } from '../utils/volumeBands'; // fork
 import type SceneCardsPlugin from '../main';
 import { ManuscriptView } from './ManuscriptView';
-import { resolveTagColor, getPlotlineHSL } from '../settings';
-import { makePlotlineColorResolver, type PlotlineColorResolver } from '../utils/plotlineColor';
 import { attachTooltip } from '../components/Tooltip';
 import { SceneCardComponent } from '../components/SceneCard';
-import { compareActChapter, getActDisplayLabel } from '../utils/actChapter';
+import { compareActChapter, getActDisplayLabelWithCustomLabel, getActGroupKey } from '../utils/actChapter';
 import { SceneManager } from '../services/SceneManager';
 import { MANUSCRIPT_VIEW_TYPE, NAVIGATOR_VIEW_TYPE } from '../constants';
 import { Scene, getStatusOrder, resolveStatusCfg } from '../models/Scene';
+import { runAsyncCallback } from '../utils/asyncCallback';
+import { applyStaticStyleClasses } from '../utils/staticStyles';
+import { applyPlotlineStripe, makePlotlineColorResolver, type PlotlineColorResolver } from '../utils/plotlineColor';
 
 /**
  * Sort modes available in the navigator.
@@ -61,7 +62,6 @@ export class NavigatorView extends ItemView {
     // DOM refs
     private searchInput: HTMLInputElement | null = null;
     private listEl: HTMLElement | null = null;
-    private plotlineColors: PlotlineColorResolver | null = null;
     private chipRow: HTMLElement | null = null;
     private chipToggle: HTMLElement | null = null;
     private chipSection: HTMLElement | null = null;
@@ -73,6 +73,7 @@ export class NavigatorView extends ItemView {
     private sortBtn: HTMLElement | null = null;
     private chipsExpanded = false;
     private chaptersExpanded = false;
+    private plotlineColorResolver: PlotlineColorResolver | null = null;
 
     constructor(leaf: WorkspaceLeaf, plugin: SceneCardsPlugin, sceneManager: SceneManager) {
         super(leaf);
@@ -159,11 +160,11 @@ export class NavigatorView extends ItemView {
             this.chipsExpanded = !this.chipsExpanded;
             toggleIcon.textContent = this.chipsExpanded ? '▾' : '▸';
             if (this.chipRow) {
-                this.chipRow.setCssStyles({ display: this.chipsExpanded ? '' : 'none' });
+                applyStaticStyleClasses(this.chipRow, [], { display: this.chipsExpanded ? '' : 'none' });
             }
         });
         this.chipRow = this.chipSection.createDiv('sl-nav-plotline-list');
-        this.chipRow.setCssStyles({ display: 'none' });
+        applyStaticStyleClasses(this.chipRow, [{ property: "display", className: "sl-generated-style-display-none" }]);
 
         // ── Chapter filter (independent from Manuscript filters) ──
         this.chapterSection = container.createDiv('sl-nav-chip-section');
@@ -176,11 +177,11 @@ export class NavigatorView extends ItemView {
             this.chaptersExpanded = !this.chaptersExpanded;
             chapterToggleIcon.textContent = this.chaptersExpanded ? '▾' : '▸';
             if (this.chapterRow) {
-                this.chapterRow.setCssStyles({ display: this.chaptersExpanded ? '' : 'none' });
+                applyStaticStyleClasses(this.chapterRow, [], { display: this.chaptersExpanded ? '' : 'none' });
             }
         });
         this.chapterRow = this.chapterSection.createDiv('sl-nav-plotline-list');
-        this.chapterRow.setCssStyles({ display: 'none' });
+        applyStaticStyleClasses(this.chapterRow, [{ property: "display", className: "sl-generated-style-display-none" }]);
 
         // ── Scene list ──
         this.listEl = container.createDiv('sl-nav-list');
@@ -202,6 +203,7 @@ export class NavigatorView extends ItemView {
      * Called by refreshOpenViews() to re-render the navigator.
      */
     refresh(): void {
+        this.plotlineColorResolver = makePlotlineColorResolver(this.plugin, 'navigator');
         const kmScope = this.kmResolveScope(); // fork: volume scope resolved once per render
         this.renderChips(kmScope);
         this.renderChapterFilter(kmScope);
@@ -209,9 +211,9 @@ export class NavigatorView extends ItemView {
         this.renderProgress(kmScope);
     }
 
-    // fork: shared volume scope (local storage + project `volumes:`), read once per render, never per scene
+    // fork: shared volume scope, read once per render, never per scene
     private kmResolveScope(): NavigatorScope {
-        return resolveNavigatorScope(this.app, this.sceneManager.activeProject?.filePath);
+        return resolveNavigatorScope(this.app, this.sceneManager.activeProject);
     }
 
     // ────────────────────────────────────────────────────────
@@ -224,16 +226,15 @@ export class NavigatorView extends ItemView {
 
         // fork: with a volume selected, only the plotlines of the volume's scenes
         const kmChips = kmScope.volume ? collectTagChips(this.sceneManager.getAllScenes().filter(kmScope.inList)) : null;
-        const kmProjectTags = kmChips ? this.sceneManager.queryService.getAllTags() : null; // colours by project index
         const tags = kmChips ? kmChips.values : this.sceneManager.queryService.getAllTags().sort();
         const kmOutside = kmChips !== null && filterOutsideVolume(this.plotlineFilter, tags);
 
         // Hide entire section if no tags
         if (tags.length === 0 && !kmOutside) { // fork: keep an active filter outside the volume visible
-            this.chipSection.setCssStyles({ display: 'none' });
+            applyStaticStyleClasses(this.chipSection, [{ property: "display", className: "sl-generated-style-display-none" }]);
             return;
         }
-        this.chipSection.setCssStyles({ display: '' });
+        applyStaticStyleClasses(this.chipSection, [], { display: '' });
 
         // Update toggle label to show active filter + tag count
         const toggleLabel = this.chipToggle.querySelector('.sl-nav-chip-toggle-label');
@@ -250,15 +251,11 @@ export class NavigatorView extends ItemView {
             this.chipToggle.removeClass('has-filter');
         }
 
-        const scheme = this.plugin.settings.colorScheme;
-        const tagColors = this.plugin.settings.tagColors || {};
-        const hslAdj = getPlotlineHSL(this.plugin.settings);
-
         // "All" row
         const allRow = this.chipRow.createDiv('sl-nav-plotline-item');
         if (!this.plotlineFilter) allRow.addClass('is-active');
         const allDot = allRow.createSpan('sl-nav-plotline-dot');
-        allDot.setCssStyles({ background: 'var(--text-faint)' });
+        applyStaticStyleClasses(allDot, [{ property: "background", className: "sl-generated-style-background-var-text-faint" }]);
         allRow.createSpan({ text: 'All', cls: 'sl-nav-plotline-name' });
         allRow.addEventListener('click', () => {
             this.plotlineFilter = null;
@@ -266,15 +263,16 @@ export class NavigatorView extends ItemView {
             this.renderList();
         });
 
-        for (let i = 0; i < tags.length; i++) {
-            const tag = tags[i];
-            const color = resolveTagColor(tag, kmProjectTags ? kmProjectTags.indexOf(tag) : i, scheme, tagColors, hslAdj); // fork: project index
+        for (const tag of tags) {
+            const color = this.plotlineColorResolver?.has(tag)
+                ? this.plotlineColorResolver.color(tag)
+                : 'var(--text-faint)';
 
             const row = this.chipRow.createDiv('sl-nav-plotline-item');
             if (this.plotlineFilter === tag) row.addClass('is-active');
 
             const dot = row.createSpan('sl-nav-plotline-dot');
-            dot.setCssStyles({ background: color });
+            applyStaticStyleClasses(dot, [], { background: color });
 
             row.createSpan({ text: tag, cls: 'sl-nav-plotline-name' });
 
@@ -316,10 +314,10 @@ export class NavigatorView extends ItemView {
         const chapters = kmChips ? kmChips.values : this.sceneManager.queryService.getUniqueValues('chapter');
         const kmOutside = kmChips !== null && filterOutsideVolume(this.chapterFilter, chapters);
         if (chapters.length === 0 && !kmOutside) { // fork: keep an active filter outside the volume visible
-            this.chapterSection.setCssStyles({ display: 'none' });
+            applyStaticStyleClasses(this.chapterSection, [{ property: "display", className: "sl-generated-style-display-none" }]);
             return;
         }
-        this.chapterSection.setCssStyles({ display: '' });
+        applyStaticStyleClasses(this.chapterSection, [], { display: '' });
 
         const toggleLabel = this.chapterToggle.querySelector('.sl-nav-chip-toggle-label');
         if (toggleLabel) {
@@ -365,11 +363,9 @@ export class NavigatorView extends ItemView {
     private renderList(kmScope: NavigatorScope = this.kmResolveScope()): void {
         if (!this.listEl) return;
         this.listEl.empty();
-        this.plotlineColors = makePlotlineColorResolver(this.plugin, 'navigator');
 
         let scenes = this.sceneManager.getAllScenes().filter(s => !s.corkboardNote && !s.inactive);
-        // fork: shared volume scope (resolved once per render)
-        if (kmScope.volume) scenes = scenes.filter(kmScope.inList);
+        if (kmScope.volume) scenes = scenes.filter(kmScope.inList); // fork: shared volume scope
 
         // Plotline filter
         if (this.plotlineFilter) {
@@ -425,25 +421,37 @@ export class NavigatorView extends ItemView {
     private renderGroupedByAct(scenes: Scene[]): void {
         if (!this.listEl) return;
 
-        const groups = new Map<string, Scene[]>();
+        const groups = new Map<string, { label: string; scenes: Scene[] }>();
+        const actLabels = this.sceneManager.getActLabels();
         for (const scene of scenes) {
-            const act = scene.act !== undefined ? getActDisplayLabel(scene.act) : 'Ungrouped';
-            if (!groups.has(act)) groups.set(act, []);
-            groups.get(act)!.push(scene);
+            const hasAct = scene.act !== undefined && scene.act !== null && scene.act !== '';
+            const groupKey = getActGroupKey(scene.act);
+            let group = groups.get(groupKey);
+            if (!group) {
+                group = {
+                    label: hasAct
+                        ? getActDisplayLabelWithCustomLabel(scene.act, actLabels)
+                        : 'Ungrouped',
+                    scenes: [],
+                };
+                groups.set(groupKey, group);
+            }
+            group.scenes.push(scene);
         }
 
         // If all scenes are ungrouped, don't show headers
-        if (groups.size === 1 && groups.has('Ungrouped')) {
+        if (groups.size === 1 && groups.has(getActGroupKey(undefined))) {
             for (const scene of scenes) {
                 this.renderSceneRow(this.listEl!, scene);
             }
             return;
         }
 
-        const volumeTracker = new VolumeDividerTracker(getProjectVolumes(this.app, this.sceneManager.activeProject?.filePath), { bandEnd: true }); // fork: band end
-        for (const [act, actScenes] of groups) {
-            volumeTracker.renderBefore(this.listEl!, actScenes[0]?.act); // fork: volume heading
-            const isCollapsed = this.collapsedActs.has(act);
+        const volumeTracker = new VolumeDividerTracker(projectVolumes(this.sceneManager.activeProject), { bandEnd: true }); // fork
+        for (const [groupKey, group] of groups) {
+            const { label: act, scenes: actScenes } = group;
+            volumeTracker.renderBefore(this.listEl, actScenes[0]?.act); // fork: volume heading
+            const isCollapsed = this.collapsedActs.has(groupKey);
 
             const header = this.listEl!.createDiv('sl-nav-act-header');
             const toggle = header.createSpan('sl-nav-act-toggle');
@@ -453,10 +461,10 @@ export class NavigatorView extends ItemView {
             count.textContent = `${actScenes.length}`;
 
             header.addEventListener('click', () => {
-                if (this.collapsedActs.has(act)) {
-                    this.collapsedActs.delete(act);
+                if (this.collapsedActs.has(groupKey)) {
+                    this.collapsedActs.delete(groupKey);
                 } else {
-                    this.collapsedActs.add(act);
+                    this.collapsedActs.add(groupKey);
                 }
                 this.renderList();
             });
@@ -527,27 +535,15 @@ export class NavigatorView extends ItemView {
 
     private renderSceneRow(parent: HTMLElement, scene: Scene): void {
         const row = parent.createDiv('sl-nav-row');
+        applyPlotlineStripe(row, scene.tags, this.plotlineColorResolver);
         const isPinned = this.pinnedScenes.has(scene.filePath);
         if (isPinned) row.addClass('is-pinned');
 
         // Status dot
         const dot = row.createSpan('sl-nav-status-dot');
         const statusCfg = resolveStatusCfg(scene.status || 'idea');
-        dot.setCssStyles({ background: statusCfg.color });
+        applyStaticStyleClasses(dot, [], { background: statusCfg.color });
         dot.setAttribute('aria-label', statusCfg.label);
-
-        // Plotline marker: one equal segment per plotline, in tag order (empty placeholder keeps rows aligned)
-        const plotlineColors = this.plotlineColors;
-        if (plotlineColors) {
-            const marker = row.createSpan('sl-km-nav-plotline-marker');
-            const tags = scene.tags ?? [];
-            if (tags.length) {
-                const step = 100 / tags.length;
-                const stops = tags.map((tag, i) => `${plotlineColors.color(tag)} ${i * step}% ${(i + 1) * step}%`);
-                marker.setCssStyles({ backgroundImage: `linear-gradient(to right, ${stops.join(', ')})` });
-                marker.setAttribute('aria-label', tags.join(', '));
-            }
-        }
 
         // Sequence number (if available)
         if (scene.sequence !== undefined) {
@@ -571,7 +567,7 @@ export class NavigatorView extends ItemView {
         }
 
         // Click to open the scene file (or scroll in Manuscript view)
-        row.addEventListener('click', async () => {
+        row.addEventListener('click',  () => runAsyncCallback(async () => {
             // Check if the active main view is the Manuscript view
             const manuscriptLeaves = this.app.workspace.getLeavesOfType(MANUSCRIPT_VIEW_TYPE);
             const manuscriptView = manuscriptLeaves.length > 0
@@ -593,7 +589,7 @@ export class NavigatorView extends ItemView {
                     await this.app.workspace.getLeaf('tab').openFile(file, { state: { mode: 'source', source: false } });
                 }
             }
-        });
+        }));
 
         // Context menu
         row.addEventListener('contextmenu', (e) => {
@@ -756,12 +752,12 @@ export class NavigatorView extends ItemView {
         if (targetCount > 0) {
             const pct = Math.min(100, Math.round((totalCount / targetCount) * 100));
             const fill = this.progressBar.querySelector('.sl-nav-progress-fill') as HTMLElement;
-            if (fill) fill.setCssStyles({ width: `${pct}%` });
+            if (fill) applyStaticStyleClasses(fill, [], { width: `${pct}%` });
             this.progressLabel.textContent = volumeProgressLabel(kmVol, `${this.formatWords(totalCount)} / ${this.formatWords(targetCount)} (${pct}%)`); // fork
         } else {
             const fill = this.progressBar.querySelector('.sl-nav-progress-fill') as HTMLElement;
-            if (fill) fill.setCssStyles({ width: '0%' });
-            const totalScenes = kmVol ? stats.totalScenes : this.sceneManager.getAllScenes().filter(s => !s.corkboardNote && !s.inactive).length; // fork
+            if (fill) applyStaticStyleClasses(fill, [{ property: "width", className: "sl-generated-style-width-0-41c78fc7" }]);
+            const totalScenes = kmVol ? stats.totalScenes : this.sceneManager.getAllScenes().filter(s => !s.corkboardNote && !s.inactive).length;
             this.progressLabel.textContent = volumeProgressLabel(kmVol, `${this.formatWords(totalCount)} ${unit} · ${totalScenes} scenes`); // fork
         }
     }
@@ -781,4 +777,4 @@ export class NavigatorView extends ItemView {
         return this.plugin.settings.countUnit === 'chars' ? 'character' : 'word';
     }
 }
-/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-misused-promises, @typescript-eslint/no-unnecessary-type-assertion -- end of file-wide suppression block opened at line 1 */
+/* eslint-enable @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion -- end of file-wide suppression block opened at line 1 */

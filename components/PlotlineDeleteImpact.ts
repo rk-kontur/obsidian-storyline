@@ -9,8 +9,10 @@
 
 import type { App } from 'obsidian';
 import type { Scene } from '../models/Scene';
-import { getProjectVolumes, getVolumeForAct, type VolumeDef } from '../utils/volumes';
-import { actInVolumeScope, getScopedVolume } from '../utils/volumeScope';
+import type { StoryLineProject } from '../models/StoryLineProject';
+import { projectVolumes, volumeForAct, type VolumeDef } from '../utils/volumeBands';
+import { getVolumeActNumber } from '../utils/volumes';
+import { actInVolume, scopedVolume } from '../utils/volumeScopeExtras';
 
 export type TagImpactKind = 'volume' | 'unassigned' | 'outside';
 
@@ -25,9 +27,9 @@ export interface TagImpactGroup {
 
 export interface TagImpact {
     total: number;
-    /** Scenes in the current selection (the selected volume plus scenes without an act, or all scenes) */
+    /** Scenes in the current selection (the selected volume plus scenes without a numbered act, or all scenes) */
     inSelection: number;
-    /** Of those: scenes without an act (visible under every volume selection) */
+    /** Of those: scenes without a numbered act (visible under every volume selection) */
     inSelectionUnassigned: number;
     /** Scenes outside the current selection */
     elsewhere: number;
@@ -40,7 +42,7 @@ export interface TagImpact {
     /** Affected scenes and number of volumes holding them (regardless of selection) */
     inVolumes: number;
     volumesHit: number;
-    /** Affected scenes without an act */
+    /** Affected scenes without a numbered act */
     unassigned: number;
     /** Affected scenes the Plotlines view never lists, but which lose the tag too */
     inactive: number;
@@ -51,16 +53,11 @@ export interface TagImpact {
     groups: TagImpactGroup[];
 }
 
-/**
- * "No act" exactly as the volume scope sees it: scopeFilter keeps scenes
- * whose act is undefined or '' (SceneQueryService.matchesFilter). An empty
- * `act:` (null) or whitespace is NOT kept, so such scenes belong outside.
- */
-const isUnassigned = (s: Scene) => s.act === undefined || String(s.act) === '';
+/** No numbered act (none, Prologue, Epilogue): visible under every volume selection. */
+const isUnassigned = (s: Scene) => getVolumeActNumber(s.act) === undefined;
 const hasAct = (s: Scene) => s.act !== undefined && s.act !== null && String(s.act).trim() !== '';
 
-/** The volume scope rule of scopeFilter (numeric acts, no act inside every volume). */
-const inScope = (vol: VolumeDef, s: Scene) => actInVolumeScope(vol, s.act);
+const inScope = (vol: VolumeDef, s: Scene) => actInVolume(vol, s.act);
 
 const bySequence = (a: Scene, b: Scene) =>
     (Number(a.act) || 0) - (Number(b.act) || 0) || (a.sequence ?? 0) - (b.sequence ?? 0);
@@ -68,24 +65,24 @@ const bySequence = (a: Scene, b: Scene) =>
 /**
  * Who loses the tag: every scene of the project that carries it (the same set
  * SceneManager.deleteTag changes), grouped by volume. Grouping follows the
- * volume scope (scopeFilter), so "current selection" means what the views
+ * volume scope (filterScenesByVolume), so "current selection" means what the views
  * show for the selected volume.
  */
 export function computeTagImpact(volumes: VolumeDef[], scoped: VolumeDef | undefined, allScenes: Scene[], tag: string): TagImpact {
     const affected = allScenes.filter(s => s.tags?.includes(tag)).sort(bySequence);
     // Grouped by index, not id: duplicate ids in hand-written YAML stay apart.
-    // The selection is the first volume with the scoped id, like getScopedVolume.
+    // The selection is the first volume with the scoped id, like scopedVolume.
     const selIdx = scoped ? volumes.findIndex(v => v.id === scoped.id) : -1;
     const groups: TagImpactGroup[] = volumes.map((v, idx) => ({ id: v.id, kind: 'volume', title: v.title, scenes: [], isSelection: idx === selIdx }));
-    const unassigned: TagImpactGroup = { id: '#unassigned', kind: 'unassigned', title: 'No act', scenes: [], isSelection: !!scoped };
+    const unassigned: TagImpactGroup = { id: '#unassigned', kind: 'unassigned', title: 'No numbered act', scenes: [], isSelection: !!scoped };
     const outside: TagImpactGroup = { id: '#outside', kind: 'outside', title: 'Not in a volume', scenes: [], isSelection: false };
     for (const s of affected) {
         if (isUnassigned(s)) { unassigned.scenes.push(s); continue; }
         // Selection membership uses exactly the scope rule of the views
-        // (numeric: "01" and " 2" are acts 1 and 2, "Prologue" is in no volume).
+        // (numeric: "01" and " 2" are acts 1 and 2).
         if (scoped && inScope(scoped, s)) { (groups[selIdx] ?? outside).scenes.push(s); continue; }
-        // Otherwise getVolumeForAct only picks the column (never the selection)
-        const v = hasAct(s) ? getVolumeForAct(volumes, s.act) : undefined;
+        // Otherwise volumeForAct only picks the column (never the selection)
+        const v = hasAct(s) ? volumeForAct(volumes, s.act) : undefined;
         const g = v ? groups[volumes.indexOf(v)] : undefined;
         (g && !g.isSelection ? g : outside).scenes.push(s);
     }
@@ -140,19 +137,19 @@ function sceneLabel(s: Scene): string {
 export function renderTagDeleteImpact(
     parent: HTMLElement,
     app: App,
-    projectFilePath: string | undefined | null,
+    project: StoryLineProject | null,
     allScenes: Scene[],
     tag: string,
     /** Scenes the calling view lists for this plotline (after its own filters) */
     listedCount?: number,
 ): void {
-    const volumes = getProjectVolumes(app, projectFilePath);
-    const scoped = getScopedVolume(app, projectFilePath);
+    const volumes = projectVolumes(project);
+    const scoped = scopedVolume(app, project);
     const i = computeTagImpact(volumes, scoped, allScenes, tag);
 
     if (scoped) {
         const u = i.inSelectionUnassigned;
-        const noAct = !u ? '' : u === i.inSelection ? (u === 1 ? ', without an act' : ', all without an act') : `, including ${u} without an act`;
+        const noAct = !u ? '' : u === i.inSelection ? (u === 1 ? ', without a numbered act' : ', all without a numbered act') : `, including ${u} without a numbered act`;
         parent.createEl('p', {
             text: i.inSelection
                 ? `The plotline "${tag}" has ${plural(i.inSelection, 'scene', 'scenes')} in the current selection (${i.selectionTitle}${noAct}).`
@@ -174,7 +171,7 @@ export function renderTagDeleteImpact(
         const parts: string[] = [];
         if (i.groups.length) {
             if (i.inVolumes) parts.push(`${i.inVolumes} in ${plural(i.volumesHit, 'volume', 'volumes')}`);
-            if (i.unassigned) parts.push(`${i.unassigned} without an act`);
+            if (i.unassigned) parts.push(`${i.unassigned} without a numbered act`);
             if (i.outsideVolumes) parts.push(`${i.outsideVolumes} outside any volume`);
         }
         if (parts.length > 1) parent.createEl('p', { text: `Affected: ${parts.join(', ')}.` });
@@ -202,12 +199,12 @@ export function renderTagDeleteImpact(
 export function renderTagRenameImpact(
     parent: HTMLElement,
     app: App,
-    projectFilePath: string | undefined | null,
+    project: StoryLineProject | null,
     allScenes: Scene[],
     tag: string,
 ): void {
-    const volumes = getProjectVolumes(app, projectFilePath);
-    const scoped = getScopedVolume(app, projectFilePath);
+    const volumes = projectVolumes(project);
+    const scoped = scopedVolume(app, project);
     const i = computeTagImpact(volumes, scoped, allScenes, tag);
     if (!scoped) {
         parent.createEl('p', {

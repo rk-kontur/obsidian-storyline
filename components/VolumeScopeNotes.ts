@@ -8,12 +8,12 @@
 
 import type SceneCardsPlugin from '../main';
 import type { Scene } from '../models/Scene';
-import { getScopedVolume } from '../utils/volumeScope';
+import { scopedVolume } from '../utils/volumeScopeExtras';
 import { sceneCharacterNames } from '../utils/sceneCharacters';
 import { linkKey } from '../utils/linkKey';
 
 function scopedTitle(plugin: SceneCardsPlugin): string | undefined {
-    return getScopedVolume(plugin.app, plugin.sceneManager?.activeProject?.filePath)?.title;
+    return scopedVolume(plugin.app, plugin.sceneManager.activeProject)?.title;
 }
 
 /** Empty text for a scene count: "No scenes in Volume 2" with a volume selected, else `fallback`. */
