@@ -2,6 +2,54 @@
 
 Changes of this fork compared to the original StoryLine plugin by Jan Sandström. Each `## <version>` section is used as the initial text of the matching GitHub release; texts edited on GitHub (e.g. with screenshots) are never overwritten. Every release also carries `storyline-km-source.zip` (all source files that are new or changed compared to the original, without `main.js`) and `storyline-km.patch` (the full diff against the original).
 
+## 1.11.24-km.40
+
+**Rebased on StoryLine 1.11.24 by Jan Sandström**
+
+Since 1.11.21 the original StoryLine has its own version of many features of this fork: volumes, off page plotlines, **Realized by**, plotline colours in other views, the Arc Point filter and more. From this release on the fork uses Jan's version wherever there is one, and only adds what the original does not have.
+
+**New from upstream (1.11.20 to 1.11.24)**
+
+- Series progress in Statistics, a goal per book, and character-count goals (scene, chapter, book, volume, day, week, month).
+- Search in the Help guide, custom act labels in Navigator and Plotlines, Ctrl/Cmd+B and Ctrl/Cmd+I in the Manuscript, optional Tab indentation, scenes with several locations.
+- Many fixes, among them character aliases, reciprocal relationships, Plot Grid sync, Kanban scrolling, duplicate Scene Details panes, shared Research notes and categories in a series. Full list: Jan's `CHANGELOG.md`.
+
+**Now Jan's version instead of the fork's**
+
+- **Volume dropdown:** sits next to the view tabs in every view ("Filter by" in the filter bar is gone). Scenes without a numbered act, including Prologue and Epilogue, now stay visible in every volume; Statistics still count only the volume's own scenes.
+- **Volume editor:** own dialog with title, acts (e.g. `1-3, 5`), word goal, character goal and deadline. It saves with **Save**. Moving volumes up and down is no longer possible there.
+- **Manage story structure:** Jan's collapsible dialog with a **Manage volumes** button.
+- **Off page plotlines:** stored in `System/arcs.json` instead of `offPageLines` in the project file. Existing marks are taken over automatically when the project is opened; `offPageLines` is removed afterwards.
+- **Realized by**, **plotline colours** (stripes instead of tinted Plot Grid headers and marker bars), **Arc Point filter and badges**, **Include arc points** in the export, POV as character in filters and swimlanes, Manuscript with Pane Relief.
+- **Arc Points in warnings:** the switch in Statistics → Warnings now changes Jan's setting **Exclude arc points from plot warnings**. Your previous choice is kept.
+
+**Still added by the fork**
+
+- Volume bands in Timeline, Board, Manuscript, Plot Grid, Navigator and Subway map, and the "V2" badge on scene cards.
+- The volume selection also works in Characters, Locations, Codex and Navigator, and all open dropdowns stay in sync.
+- **Volumes** table in Statistics (now also with character goals) and **Open setups at end of volume**; setup/payoff links into other volumes are not reported as missing.
+- **Volume** choice in the Export dialog, with the volume title in the file name.
+- Plot Grid: empty plotline columns are hidden while a volume is selected; arrow keys and Tab skip hidden rows and columns.
+- Subway map: a realized Arc Point sits at the station of its scene, joined by a dashed line.
+- Delete and rename plotline show the affected scenes per volume.
+- Timeline: dragging in chronological order with a volume or Arc Point filter keeps the order of the hidden scenes.
+
+**How and where to use:**
+
+1. Update through BRAT and open your project once. Off page marks and the Arc Point switch are taken over. Use this version on all devices: older fork releases do not read the new place of the off page marks.
+2. Pick a volume in the dropdown next to the view tabs (in the Navigator: next to the search field). The selection starts once at **All volumes** after the update.
+3. Edit volumes: **Board** or **Timeline** → **Manage story structure** → **Manage volumes**, the command **Manage volumes**, or **Statistics** → **Volumes** → **Edit volumes**.
+4. Export one volume: **Export** → **Volume** → pick it → **Export**. Only scenes in the acts of that volume are exported.
+5. Plotline colours: **Settings → Colors → Transfer plotline colors to**. Your previous choices are kept.
+
+**Files:**
+
+- New: `components/VolumeScopeSelect.ts`, `services/ForkMigration.ts`, `utils/realizedSubway.ts`, `utils/volumeBands.ts`, `utils/volumeScopeExtras.ts`
+- Removed (upstream has its own version): `components/ArcPointUI.ts`, `components/StructureModalSections.ts`, `utils/pageZones.ts`
+- Now upstream's version, unchanged: `components/OffPageStatsSection.ts`, `components/RealizedByControl.ts`, `components/VolumesEditor.ts`, `components/Inspector.ts`, `components/InlineSuggest.ts`, `utils/arcRealization.ts`, `utils/plotlineColor.ts`, `utils/volumes.ts`, `utils/volumeScope.ts`, `services/SceneQueryService.ts`, `settings.ts`, `HELP.md`
+- Changed: `components/EntityReferencesPanel.ts`, `components/ExportModal.ts`, `components/Filters.ts`, `components/PlotlineDeleteImpact.ts`, `components/SceneCard.ts`, `components/ViewSwitcher.ts`, `components/VolumeFilterChips.ts`, `components/VolumeScopeNotes.ts`, `components/VolumeStatsSection.ts`, `services/ExportService.ts`, `services/ForkCommands.ts`, `services/SceneManager.ts`, `utils/boardVolumes.ts`, `utils/exportFork.ts`, `utils/navigatorVolume.ts`, `utils/sceneCharacters.ts`, `utils/timelineVolumes.ts`, `utils/volumeSetups.ts`, `utils/volumeStatsScope.ts`, `main.ts`, `styles.css`, `manifest.json`
+- Changed views: `BoardView`, `CharacterView`, `CodexView`, `LocationView`, `ManuscriptView`, `NavigatorView`, `PlotgridView`, `StatsView`, `StorylineView`, `TimelineView`
+
 ## 1.11.19-km.39
 
 **Rebased on StoryLine 1.11.19 by Jan Sandström**

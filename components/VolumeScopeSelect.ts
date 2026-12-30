@@ -39,7 +39,8 @@ export function renderVolumeScopeSelect(parent: HTMLElement, plugin: SceneCardsP
         else syncSelect(plugin, el);
     });
     syncSelect(plugin, el);
-    selects.add({ el, attached: false });
+    for (const entry of selects) if (entry.attached && !entry.el.isConnected) selects.delete(entry); // re-rendered views
+    selects.add({ el, attached: parent.isConnected });
 }
 
 let lastKey: string | undefined;

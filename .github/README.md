@@ -2,11 +2,11 @@
 
 This is the README about what is different in my extended fork of [Jan Sandström's fantastic StoryLine](https://github.com/PixeroJan/obsidian-storyline). You find Jan's full README [here in this fork](https://github.com/rk-kontur/obsidian-storyline/blob/_storyline-extended/README.md) or [in his original repository](https://github.com/PixeroJan/obsidian-storyline#readme).
 
-This extended version is based on Jan's release **1.11.19** and was created on **9 December 2026** (fork release [1.11.19-km.39](https://github.com/rk-kontur/obsidian-storyline/releases/tag/1.11.19-km.39)). Jan's current version: [![Jan's current version](https://img.shields.io/github/v/release/PixeroJan/obsidian-storyline?label=StoryLine&sort=semver)](https://github.com/PixeroJan/obsidian-storyline/releases/latest)
+This extended version is based on Jan's release **1.11.24** and was created on **30 December 2026** (fork release [1.11.24-km.40](https://github.com/rk-kontur/obsidian-storyline/releases/tag/1.11.24-km.40)). Jan's current version: [![Jan's current version](https://img.shields.io/github/v/release/PixeroJan/obsidian-storyline?label=StoryLine&sort=semver)](https://github.com/PixeroJan/obsidian-storyline/releases/latest)
 
 # What is different from Jan's fantastic original
 
-Everything listed below is added by the fork. Everything else is Jan's work. My massive thanks go to his incredible effort, creating the best plugin for writing in Obsidian - and apart from that: the best writing tool that I know of. If you use it: please support his work!
+Since 1.11.21 Jan's original has its own volumes, off page plotlines, **Realized by**, plotline colours in other views and Arc Point filter. The fork uses his version of these and builds on it. Everything listed below is added by the fork. Everything else is Jan's work. My massive thanks go to his incredible effort, creating the best plugin for writing in Obsidian - and apart from that: the best writing tool that I know of. If you use it: please support his work!
 
 The things below I added since they complement my personal workflow.
 
@@ -17,15 +17,10 @@ The things below I added since they complement my personal workflow.
 
 ## 📚 Volumes: a whole series in one project
 
-### Define volumes as groups of acts
-In **Manage story structure → Volumes** you give each volume a title, its first and last act, a word goal and a deadline. Scenes, numbering and file names stay untouched. Prologue and Epilogue belong to no volume. There is also a separate command, **Manage volumes**.
-
-<img width="600" alt="image" src="https://github.com/user-attachments/assets/ad0b66c1-db7c-4d99-ba68-2c40ed0f9aa5" />
-
-*Manage story structure with the volume manager*
+Volumes themselves (groups of acts with title, goal and deadline) are part of the original. The fork adds the following.
 
 ### One volume filter for every view
-Board, Manuscript, Plot Grid, Timeline, Plotlines, Navigator, Statistics, Characters, Locations and Codex all get a volume filter. A choice in one view applies to all of them. Scenes without an act stay visible.
+The volume dropdown of the original also works in Characters, Locations, Codex and the Navigator, and every open view shows the same selection. The Navigator lists only the plotlines, chapters and progress of that volume.
 
 | Volume filter | Navigator |
 |:---:|:---:|
@@ -52,14 +47,14 @@ Timeline, Board, Manuscript, Plot Grid and Navigator show a titled band where a 
 *Volume and act labels in the Subway map*
 
 ### Statistics per volume
-With a volume selected, every Statistics section counts only that volume. **All volumes** counts the whole series. A **Volumes** table shows scenes, words, goal, progress, deadline and words per day for each volume, plus the setups still open at the end of each volume.
+A **Volumes** table shows scenes, words (or characters), goal, progress, deadline and the daily amount for each volume, plus the setups still open at the end of each volume.
 
 <img width="600" alt="Volumes section in Statistics" src="https://github.com/user-attachments/assets/94e6fbbf-9e0e-49f9-9dde-04936472907b" />
 
 *Volumes section in Statistics, including setups that span volumes*
 
 ### Export a single volume
-The Export dialog gets a **Volume** choice, preset to the selected volume, and names the file after it.
+The Export dialog gets a **Volume** choice, preset to the selected volume, exports only the scenes in its acts and names the file after it.
 
 <img width="600" alt="Volume choice in the Export dialog" src="https://github.com/user-attachments/assets/44215fc2-74a1-4576-b097-7cfe60205868" />
 
@@ -70,60 +65,28 @@ The Export dialog gets a **Volume** choice, preset to the selected volume, and n
 
 ---
 
-## ◆ Arc Points: planned beats linked to the scenes that tell them
+## ◆ Arc Points in the Subway map
 
-### Link an Arc Point to its scene ("Realized by")
-In the Inspector, an Arc Point gets a **Realized by** dropdown. In the Subway map its diamond then sits at that scene's station, joined to it by a dashed line.
+An Arc Point that is linked to a scene with **Realized by** sits at that scene's station in the Subway map, joined to it by a dashed line.
 
-### Filter and mark Arc Points in more views
-The Timeline gets the **All / Scenes / Arc Points** filter and the Arc Point badge. The Plot Grid marks Arc Points with a diamond.
+<img width="1514" alt="Subway map with realized Arc Points and off page zone" src="https://github.com/user-attachments/assets/dd26d3bb-1200-4892-b069-4f29fe8738df" />
 
-### Keep Arc Points out of warnings and exports
-- **Statistics → Warnings** has an **Arc points shown / hidden** switch, so planned beats don't count in the plot hole checks.
-- The Export dialog has an **Include arc points** option.
-
----
-
-## 🌒 Off page plotlines: what happens off stage
-
-### Move a plotline off page
-Right-click a plotline and choose **Move to off page** (or back to on page). Off page lines get their own zone in the Subway map and their own section in the Plotlines list, and are tinted in Timeline and Plot Grid.
-
-<img width="1514" alt="Subway map with on page and off page zones" src="https://github.com/user-attachments/assets/dd26d3bb-1200-4892-b069-4f29fe8738df" />
-
-*Subway map with on page and off page zones*
-
-| Move off page | Move back on page |
-|:---:|:---:|
-| <img width="457" alt="Right-click: move plotline off page" src="https://github.com/user-attachments/assets/2b985c3e-9d2f-4263-b0de-dd4984885c52" /> | <img width="485" alt="Right-click: move plotline on page" src="https://github.com/user-attachments/assets/f942389d-c4da-4ee9-91a8-d9d119272a02" /> |
-
-### Track what is still untold
-In Statistics, a card counts how many off page stages are already told in scenes (for example "12 / 30"). A section lists each off page line with its open stages.
-
----
-
-## 🎨 Plotline colours in every view
-
-### Transfer the Board's plotline colours
-Go to **Settings → Colors → Plotline color scheme → Transfer plotline colors to**. Six toggles cover Subway map and list, Plot Grid, Timeline, Inspector, Filters and Navigator. All are off by default. A scene that serves several plotlines gets one colour segment per plotline. Your own Plot Grid column colours still take priority.
-
-| Plot Grid | Timeline | Navigator |
-|:---:|:---:|:---:|
-| <img width="122" alt="Plotline colours in the Plot Grid" src="https://github.com/user-attachments/assets/1ddb04ff-15e9-41be-8748-416dee45a165" /> | <img width="112" alt="Plotline colours in the Timeline" src="https://github.com/user-attachments/assets/76bc6453-836c-4f26-b9e0-257048843563" /> | <img width="80" alt="Plotline colours in the Navigator" src="https://github.com/user-attachments/assets/41e9eccd-8282-4c20-958d-2b33446e42e5" /> |
+*Realized Arc Points at the station of their scene (screenshot from an earlier release)*
 
 ---
 
 ## 🧩 Smaller additions
 
-- **POV counts as a character:** character filters and Timeline swimlanes also find scenes where the character is only the POV.
 - **Clearer filter bar:** the groups are labelled **Type** and **State**, and buttons are no longer cut off.
-- **Manage story structure:** collapsible sections, a wider dialog and its own command.
-- **Delete plotline:** the dialog shows exactly which scenes lose the tag, including inactive scenes and corkboard notes.
+- **Plot Grid:** plotline columns without content in the selected volume are hidden, with a hint to show them.
+- **Delete and rename plotline:** the dialog shows which scenes are affected, per volume, including inactive scenes and corkboard notes.
+- **Warnings:** a switch in **Statistics → Warnings** shows or hides Arc Points without opening the settings.
+- **Command "Manage volumes".**
 
 ## 🛠 Fixes not (yet) in the original
 
-- The Manuscript no longer blanks or jumps when used with Pane Relief's "Maximize active tab".
-- Plot Grid keyboard navigation follows the visible rows when rows are sorted, filtered or collapsed.
-- Renaming a plotline onto an existing one no longer tags scenes twice.
-- Timeline cards no longer list the POV character twice.
-- Subway map colours stay stable when filters change or plotlines are hidden.
+- Dragging in the Timeline's chronological order keeps the order of scenes hidden by the volume or Arc Point filter.
+- Setup and payoff links into another volume are not reported as missing while a volume is selected.
+- Plot Grid row headers match the selection when rows are filtered or sorted, and Tab skips collapsed rows.
+- The writing sprint counts from the project total, also with a volume selected.
+- Tag pills in the Subway map have the same colour as their plotline.
