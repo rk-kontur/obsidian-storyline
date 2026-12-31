@@ -5,6 +5,7 @@ import { Scene, SceneStatus, TIMELINE_MODES, TimelineMode } from '../models/Scen
 import { coerceString } from '../utils/narrow';
 import { tokenizeWords, DEFAULT_STORYLINE_LOCALE, resolveLocale, type StoryLineLocale } from '../utils/locale';
 import { stripManualIndentMarkers } from '../utils/manualIndent';
+import { stripTasks } from '../utils/manuscriptText'; // fork
 
 /**
  * Issue #73 — frontmatter scene fields that point at other entities (scenes,
@@ -706,6 +707,7 @@ export class MetadataParser {
         }
         // Issue #78 — optionally drop checkbox/task lines (`- [ ]`, `- [x]`, `* [X]`)
         if (_excludeChecklistFromWordcount) {
+            working = stripTasks(working); // fork: any checkbox status, numbered tasks, indented lines below
             working = working.replace(/^[ \t]*[-*+]\s*\[[ xX]\]\s.*$/gm, '');
         }
         if (_excludeCalloutsFromWordcount) working = stripCallouts(working);
@@ -733,6 +735,7 @@ export class MetadataParser {
             working = working.replace(/%%[\s\S]*?%%/g, '');
         }
         if (_excludeChecklistFromWordcount) {
+            working = stripTasks(working); // fork: any checkbox status, numbered tasks, indented lines below
             working = working.replace(/^[ \t]*[-*+]\s*\[[ xX]\]\s.*$/gm, '');
         }
         if (_excludeCalloutsFromWordcount) working = stripCallouts(working);

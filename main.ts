@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-floating-promises, @typescript-eslint/no-unnecessary-type-assertion, no-useless-escape -- Obsidian's API surface and several untyped third-party libraries force dynamic dispatch; floating promises are intentional in DOM/event handlers; matching enable at end of file */
 import { registerForkCommands } from './services/ForkCommands';
 import { migrateForkSettings, migrateOffPageLines } from './services/ForkMigration'; // fork: data of older fork releases
+import { ENTITY_EDITING_EVENT, EntityEditTracker } from './services/EntityEditing'; // fork: tell other plugins what is being edited
 import { syncVolumeScopeSelects } from './components/VolumeScopeSelect'; // fork: volume dropdowns
 import { addIcon, App, ButtonComponent, DropdownComponent, FuzzySuggestModal, ItemView, MarkdownView, Modal, Notice, Platform, Plugin, Setting, TFile, TextComponent, ToggleComponent, WorkspaceLeaf, normalizePath, parseYaml, setIcon } from 'obsidian';
 import { SceneCardsSettings, SceneCardsSettingTab, DEFAULT_SETTINGS, migrateSectionStateKeys } from './settings';
@@ -108,6 +109,8 @@ export default class SceneCardsPlugin extends Plugin {
     viewSnapshotService!: ViewSnapshotService;
     linkScanner!: LinkScanner;
     cascadeRename!: CascadeRenameService;
+    /** Fork: which character, location or codex entry is being edited */
+    readonly entityEditing = new EntityEditTracker((path, editing) => this.app.workspace.trigger(ENTITY_EDITING_EVENT, path, editing));
     fieldTemplates!: FieldTemplateService;
     seriesManager!: SeriesManager;
     researchManager!: ResearchManager;
@@ -1347,7 +1350,13 @@ export default class SceneCardsPlugin extends Plugin {
         });
     }
 
+    /** Fork, public API: true while a field of this note has the focus in StoryLine or changes to it are unsaved. */
+    isEntityBeingEdited(path: string): boolean {
+        return this.entityEditing.isEditing(normalizePath(path));
+    }
+
     onunload(): void {
+        void this.entityEditing.stop(); // fork
         // Issue #238 — clear the periodic autosave interval and any pending
         // debounced save, then do a final immediate flush+persist.
         if (this.writingStatsIntervalId) {

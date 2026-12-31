@@ -39,6 +39,7 @@ import { attachCodexVisualGroupReorder, getCodexVisualGroups, openCodexVisualGro
 import type { CodexVisualGroup } from '../settings';
 import { isSectionCollapsed, rememberSectionState } from '../settings';
 import { runAsyncCallback } from '../utils/asyncCallback';
+import { watchEntityEditing, type EntityEditSession } from '../services/EntityEditing'; // fork
 import { applyStaticStyleClasses } from '../utils/staticStyles';
 
 function scenesAtLocations(scenes: Scene[], names: string[]): Scene[] {
@@ -71,6 +72,8 @@ export class LocationView extends ItemView {
     /** Snapshot of the item before any edits — used for undo recording */
     private undoSnapshot: WorldOrLocation | null = null;
     private _lastSaveTime = 0;
+    /** Fork: tells other plugins when an entry is being edited, and this view when its form is outdated */
+    private kmEditing!: EntityEditSession<WorldOrLocation>;
     private static readonly SAVE_REFRESH_GRACE_MS = 2000;
     /** Original name when the detail view was opened — used for cascade rename detection */
     private originalItemName: string | null = null;
@@ -137,6 +140,8 @@ export class LocationView extends ItemView {
         container.addClass('story-line-location-container');
         applyMobileClass(container);
         this.rootContainer = container;
+        this.kmEditing = watchEntityEditing<WorldOrLocation>(this, this.plugin.entityEditing, container, '.location-detail-layout', // fork
+            this.locationManager, path => this.locationManager.getItem(path), () => this.flushPendingSave());
 
         await this.sceneManager.initialize();
         await this.plugin.reloadEntities();
@@ -151,6 +156,7 @@ export class LocationView extends ItemView {
     async onClose(): Promise<void> {
         // Flush any pending auto-save so edits are not lost
         await this.flushPendingSave();
+        this.kmEditing?.close(); // fork
         // Remove any orphaned gallery lightbox windows
         activeDocument.querySelectorAll('.gallery-lightbox-window').forEach(el => el.remove());
         this.clearPortaledDropdowns(); // issue #102 — clean up portaled popups
@@ -162,6 +168,7 @@ export class LocationView extends ItemView {
         volumeScopeChanged(this, this.plugin); // fork: remember the rendered volume scope (refresh grace bypass)
         this.clearPortaledDropdowns(); // issue #102 — don't leak portaled popups across re-renders
         container.empty();
+        this.kmEditing.show(null); // fork
 
         const toolbar = container.createDiv('story-line-toolbar');
         const titleRow = toolbar.createDiv('story-line-title-row');
@@ -990,6 +997,7 @@ export class LocationView extends ItemView {
 
         const isWorld = item.type === 'world';
         const draft: WorldOrLocation = { ...item, custom: { ...(item.custom || {}) }, universalFields: { ...(item.universalFields || {}) } };
+        this.kmEditing.show(draft); // fork
         // Snapshot for undo — taken once when the detail view opens
         this.undoSnapshot = { ...item, custom: { ...(item.custom || {}) } };
         // Track original name for cascade rename detection
@@ -2241,6 +2249,7 @@ export class LocationView extends ItemView {
     private scheduleSave(draft: WorldOrLocation): void {
         if (this.autoSaveTimer) window.clearTimeout(this.autoSaveTimer);
         this.pendingSaveDraft = draft;
+        this.kmEditing.edited(draft); // fork
         this.autoSaveTimer = window.setTimeout( () => runAsyncCallback(async () => {
             try {
                 // Record undo snapshot
@@ -2256,12 +2265,14 @@ export class LocationView extends ItemView {
                     this.undoSnapshot = { ...draft, custom: { ...(draft.custom || {}) } };
                 }
                 this._lastSaveTime = Date.now();
+                const kmSaved = this.kmEditing.saving(draft); // fork
                 if (draft.type === 'world') {
                     await this.locationManager.saveWorld(draft as StoryWorld);
                 } else {
                     await this.locationManager.saveLocation(draft as StoryLocation);
                 }
                 this.pendingSaveDraft = null;
+                await kmSaved(); // fork
             } catch (e) {
                 void e;
             }
@@ -2291,11 +2302,13 @@ export class LocationView extends ItemView {
                     this.undoSnapshot = { ...draft, custom: { ...(draft.custom || {}) } };
                 }
                 this._lastSaveTime = Date.now();
+                const kmSaved = this.kmEditing.saving(draft); // fork
                 if (draft.type === 'world') {
                     await this.locationManager.saveWorld(draft as StoryWorld);
                 } else {
                     await this.locationManager.saveLocation(draft as StoryLocation);
                 }
+                await kmSaved(); // fork
             } catch (e) {
                 void e;
             }
@@ -2577,9 +2590,8 @@ export class LocationView extends ItemView {
             && !kmScopeChanged // fork
         ) {
             await this.plugin.reloadEntities();
-            return;
-        }
-        await this.plugin.reloadEntities();
+            if (!this.kmEditing.isOutdated()) return; // fork: changed by someone else since our save
+        } else await this.plugin.reloadEntities(); // fork: else
         if (this.rootContainer) {
             this.renderView(this.rootContainer);
         }

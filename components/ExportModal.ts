@@ -31,6 +31,7 @@ export class ExportModal extends Modal {
     private includeCorkboardNotes = false;
     private includeInactiveScenes = false;
     private includeArcPoints = true;
+    private includeTasks = false; // fork
     private sceneSeparatorType: 'blank' | 'asterisks' | 'custom' = 'blank';
     private sceneSeparatorCustom = '';
 
@@ -272,6 +273,14 @@ export class ExportModal extends Modal {
                     t.onChange(v => { this.includeCorkboardNotes = v; });
                 });
 
+            new Setting(manuscriptOptions) // fork
+                .setName('Include tasks (- [ ])')
+                .setDesc('Include checkbox items and everything indented below them. Off by default.')
+                .addToggle(t => {
+                    t.setValue(this.includeTasks);
+                    t.onChange(v => { this.includeTasks = v; });
+                });
+
             new Setting(manuscriptOptions)
                 .setName('Scene separator')
                 .setDesc('Separator used between scenes in manuscript exports.')
@@ -334,6 +343,7 @@ export class ExportModal extends Modal {
                         includeInactiveScenes: this.includeInactiveScenes,
                         includeArcPoints: this.includeArcPoints,
                         volumeId: this.exportVolumeId, // fork
+                        includeTasks: this.includeTasks, // fork
                     });
                     this.exportService.setSeparatorSettings(
                         this.sceneSeparatorType,

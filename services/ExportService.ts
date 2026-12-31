@@ -15,6 +15,7 @@ import { renderManualIndentPreview } from './ManualIndentExtension';
 import { runAsyncCallback } from '../utils/asyncCallback';
 import { projectVolumes, volumeForAct } from '../utils/volumeBands'; // fork: volume choice of the dialog
 import { volumeExportLabel, volumeExportTitle } from '../utils/exportFork'; // fork
+import { manuscriptBody } from '../utils/manuscriptText'; // fork: no tasks and comments in the manuscript
 import { applyStaticStyleClasses } from '../utils/staticStyles';
 
 export type ExportFormat = 'md' | 'json' | 'html' | 'csv' | 'docx' | 'pdf';
@@ -40,6 +41,8 @@ export interface ExportOptions {
     includeArcPoints?: boolean;
     /** Fork: id of the volume to export (only the scenes of its acts); '' or unset exports all volumes. */
     volumeId?: string;
+    /** Fork: keep tasks (`- [ ]`) of the scene text in the export (default false). */
+    includeTasks?: boolean;
 }
 
 /**
@@ -196,7 +199,8 @@ export class ExportService {
             if (chCmp !== 0) return chCmp;
             return (a.sequence ?? 9999) - (b.sequence ?? 9999);
         });
-        return scenes;
+        // fork: every format takes its text from here; copies, the cached scenes stay as they are
+        return scenes.map(s => s.body ? { ...s, body: manuscriptBody(s.body, this.exportOptions.includeTasks === true) } : s);
     }
 
     private getExportLabel(scope: ExportScope): string {

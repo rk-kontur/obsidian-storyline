@@ -2,6 +2,31 @@
 
 Changes of this fork compared to the original StoryLine plugin by Jan Sandström. Each `## <version>` section is used as the initial text of the matching GitHub release; texts edited on GitHub (e.g. with screenshots) are never overwritten. Every release also carries `storyline-km-source.zip` (all source files that are new or changed compared to the original, without `main.js`) and `storyline-km.patch` (the full diff against the original).
 
+## 1.11.24-km.41
+
+**Tasks and comments stay out of the manuscript; other plugins can see what you are editing**
+
+- **Tasks in scenes are not exported:** a line with a checkbox (`- [ ]`, `- [x]`, `- [!]`, `- [>]`, `* [ ]`, `1. [ ]` and any other status) is left out together with everything indented below it: subtasks, plain sub-items and continuation lines. No extra blank lines remain. This applies to every format (Markdown, Word, PDF, HTML, CSV, JSON), to single chapters, scenes and volumes. Code blocks and lists without checkboxes are not touched. A new switch **Include tasks (- [ ])** brings them back; it is off each time the dialog opens.
+- **Comments are not exported:** `%%…%%` was already invisible in PDF and HTML, but was written into Markdown, Word, CSV and JSON. It is now removed everywhere, also over several lines. An opening `%%` without an end stays, so no text gets lost.
+- **Word and character counts:** `- [ ]` and `- [x]` were already left out. Now tasks with any other status, numbered tasks and the lines indented below a task are left out too, so the count matches the export.
+- **Characters, Locations and Codex show changes from outside:** if another plugin, a sync or a second pane changed the open entry within two seconds after StoryLine had saved it, the form kept the old values and the next save wrote them back. The form is now rendered again, unless something is unsaved.
+- **Codex:** closing an entry or going back no longer saves it when nothing was edited. Before, this could overwrite a change made elsewhere.
+- **For other plugins:** `app.plugins.plugins["storyline-km"].isEntityBeingEdited(path)` returns `true` while a field of this character, location, world or codex entry has the focus or changes to it are unsaved. The workspace event `"storyline-km:entity-editing"` with `(path: string, editing: boolean)` reports the start and the end. An entry that is only open does not count; neither does a field in a window that is in the background. Several panes and windows with the same entry count as one.
+
+**How and where to use:**
+
+1. Write questions to yourself into a scene, e.g. `- [ ] Why does he not say it?`, with subtasks indented below. End the block with a line that is not indented.
+2. **Export** → choose **Content**, **Format** and, if you like, **Volume** → **Export**. Tasks and comments are missing in the file.
+3. To keep the tasks: **Export** → **Content: Manuscript** (or Chapters, Scenes) → switch on **Include tasks (- [ ])** → **Export**.
+4. Editing in Characters, Locations and Codex works as before. Nothing to set.
+5. In another plugin: `app.workspace.on("storyline-km:entity-editing", (path, editing) => { … })`; write into the note only when `isEntityBeingEdited(path)` is `false`.
+
+**Files:**
+
+- New: `utils/manuscriptText.ts`, `utils/entityEditTracker.ts`, `services/EntityEditing.ts`
+- New tests (`npm run test:km`): `tests/km/load.mjs`, `tests/km/manuscriptText.test.mjs`, `tests/km/entityEditTracker.test.mjs`
+- Changed: `components/ExportModal.ts`, `services/ExportService.ts`, `services/MetadataParser.ts`, `views/CharacterView.ts`, `views/LocationView.ts`, `views/CodexView.ts`, `main.ts`, `manifest.json`, `package.json`
+
 ## 1.11.24-km.40
 
 **Rebased on StoryLine 1.11.24 by Jan Sandström**

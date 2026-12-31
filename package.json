@@ -8,6 +8,7 @@
     "build": "node esbuild.config.mjs production",
     "test:chapter-counts": "node --test tests/chapterWordCounts.test.mjs",
     "test:writing-tracker": "node --test tests/writingTracker.test.mjs",
+    "test:km": "node --test tests/km/*.test.mjs",
     "lint:obsidian": "eslint \"**/*.ts\"",
     "lint:css": "stylelint styles.css"
   },

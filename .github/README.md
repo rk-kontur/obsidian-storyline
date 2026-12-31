@@ -2,7 +2,7 @@
 
 This is the README about what is different in my extended fork of [Jan Sandström's fantastic StoryLine](https://github.com/PixeroJan/obsidian-storyline). You find Jan's full README [here in this fork](https://github.com/rk-kontur/obsidian-storyline/blob/_storyline-extended/README.md) or [in his original repository](https://github.com/PixeroJan/obsidian-storyline#readme).
 
-This extended version is based on Jan's release **1.11.24** and was created on **30 December 2026** (fork release [1.11.24-km.40](https://github.com/rk-kontur/obsidian-storyline/releases/tag/1.11.24-km.40)). Jan's current version: [![Jan's current version](https://img.shields.io/github/v/release/PixeroJan/obsidian-storyline?label=StoryLine&sort=semver)](https://github.com/PixeroJan/obsidian-storyline/releases/latest)
+This extended version is based on Jan's release **1.11.24** and was created on **31 December 2026** (fork release [1.11.24-km.41](https://github.com/rk-kontur/obsidian-storyline/releases/tag/1.11.24-km.41)). Jan's current version: [![Jan's current version](https://img.shields.io/github/v/release/PixeroJan/obsidian-storyline?label=StoryLine&sort=semver)](https://github.com/PixeroJan/obsidian-storyline/releases/latest)
 
 # What is different from Jan's fantastic original
 
@@ -82,11 +82,14 @@ An Arc Point that is linked to a scene with **Realized by** sits at that scene's
 - **Delete and rename plotline:** the dialog shows which scenes are affected, per volume, including inactive scenes and corkboard notes.
 - **Warnings:** a switch in **Statistics → Warnings** shows or hides Arc Points without opening the settings.
 - **Command "Manage volumes".**
+- **Export without notes to yourself:** tasks (`- [ ]`, with everything indented below) and `%%comments%%` in scenes are left out of every export and of the word count. **Include tasks (- [ ])** in the Export dialog brings the tasks back.
+- **For other plugins:** `isEntityBeingEdited(path)` and the workspace event `storyline-km:entity-editing` tell when a character, location or codex entry is being edited.
 
 ## 🛠 Fixes not (yet) in the original
 
 - Dragging in the Timeline's chronological order keeps the order of scenes hidden by the volume or Arc Point filter.
 - Setup and payoff links into another volume are not reported as missing while a volume is selected.
 - Plot Grid row headers match the selection when rows are filtered or sorted, and Tab skips collapsed rows.
+- Characters, Locations and Codex show a change made elsewhere right after their own save, instead of overwriting it with the next one; the Codex does not save entries that were only looked at.
 - The writing sprint counts from the project total, also with a volume selected.
 - Tag pills in the Subway map have the same colour as their plotline.

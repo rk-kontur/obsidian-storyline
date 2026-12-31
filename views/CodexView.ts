@@ -31,6 +31,7 @@ import {
 } from '../components/CustomSectionsRenderer';
 import type { UniversalFieldTemplate } from '../services/FieldTemplateService';
 import { runAsyncCallback } from '../utils/asyncCallback';
+import { watchEntityEditing, type EntityEditSession } from '../services/EntityEditing'; // fork
 import { applyStaticStyleClasses } from '../utils/staticStyles';
 
 /**
@@ -97,6 +98,8 @@ export class CodexView extends ItemView {
     // ── Auto-save state ────────────────────────────────
     private _saveTimer: number | null = null;
     private _lastSaveTime = 0;
+    /** Fork: tells other plugins when an entry is being edited, and this view when its form is outdated */
+    private kmEditing!: EntityEditSession<CodexEntry>;
     private _pendingDraft: CodexEntry | null = null;
     private _undoSnapshot: CodexEntry | null = null;
     private static SAVE_DEBOUNCE_MS = 600;
@@ -132,6 +135,8 @@ export class CodexView extends ItemView {
         container.addClass('story-line-codex-container');
         applyMobileClass(container);
         this.rootContainer = container;
+        this.kmEditing = watchEntityEditing<CodexEntry>(this, this.plugin.entityEditing, container, '.codex-detail-layout', // fork
+            this.codexManager, path => this.codexManager.getEntry(path), () => this.flushPendingSave());
 
         await this.sceneManager.initialize();
 
@@ -156,6 +161,7 @@ export class CodexView extends ItemView {
 
     async onClose(): Promise<void> {
         await this.flushPendingSave();
+        this.kmEditing?.close(); // fork
         activeDocument.querySelectorAll('.gallery-lightbox-window').forEach(w => w.remove());
         this.clearPortaledDropdowns();
     }
@@ -203,7 +209,7 @@ export class CodexView extends ItemView {
                 this.resolveCustomDefs(),
             );
             await this.plugin.reloadEntities();
-            return;
+            if (!this.kmEditing.isOutdated()) return; // fork: changed by someone else since our save
         }
         this.codexManager.initCategories(
             this.plugin.settings.codexEnabledCategories,
@@ -221,6 +227,7 @@ export class CodexView extends ItemView {
         volumeScopeChanged(this, this.plugin); // fork: remember the rendered volume scope (refresh grace bypass)
         this.clearPortaledDropdowns(); // issue #102 — don't leak portaled popups across re-renders
         container.empty();
+        this.kmEditing.show(null); // fork
 
         // ── Toolbar ────────────────────────────────────
         const toolbar = container.createDiv('story-line-toolbar');
@@ -685,7 +692,7 @@ export class CodexView extends ItemView {
             this.relationSnapshots.set(entry.filePath, normalizeEntityRelations(entry.relations).map(relation => ({ ...relation })));
         }
         this._undoSnapshot = { ...entry };
-        this._pendingDraft = draft;
+        this.kmEditing.show(draft); // fork: no _pendingDraft here, an entry that was only looked at must not be saved
 
         // ── Header ─────────────────────────────────────
         const header = container.createDiv('codex-detail-header');
@@ -2550,6 +2557,7 @@ export class CodexView extends ItemView {
 
     private scheduleSave(draft: CodexEntry): void {
         this._pendingDraft = draft;
+        this.kmEditing.edited(draft); // fork
         if (this._saveTimer) window.clearTimeout(this._saveTimer);
         this._saveTimer = window.setTimeout( () => runAsyncCallback(async () => {
             this._saveTimer = null;
@@ -2559,6 +2567,7 @@ export class CodexView extends ItemView {
 
     private async executeSave(draft: CodexEntry): Promise<void> {
         try {
+            const kmSaved = this.kmEditing.saving(draft); // fork
             const oldRelations = this.relationSnapshots.get(draft.filePath) ?? [];
             const latestRelations = normalizeEntityRelations(
                 this.codexManager.getEntry(draft.filePath)?.relations,
@@ -2575,6 +2584,7 @@ export class CodexView extends ItemView {
             this.relationSnapshots.set(draft.filePath, preparedRelations.map(relation => ({ ...relation })));
             this._lastSaveTime = Date.now();
             this._pendingDraft = null;
+            await kmSaved(); // fork
         } catch (err) {
             console.error('StoryLine Codex: save failed', err);
         }

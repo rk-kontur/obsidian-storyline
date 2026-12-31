@@ -39,6 +39,7 @@ import { CHARACTER_VIEW_TYPE } from '../constants';
 import { Scene, isWrittenLikeStatus, resolveStatusCfg } from '../models/Scene';
 import { mergeEntityRelations } from '../models/EntityRelation';
 import { runAsyncCallback } from '../utils/asyncCallback';
+import { watchEntityEditing, type EntityEditSession } from '../services/EntityEditing'; // fork
 import { applyStaticStyleClasses } from '../utils/staticStyles';
 
 /**
@@ -63,6 +64,8 @@ export class CharacterView extends ItemView {
     private undoSnapshot: Character | null = null;
     /** Timestamp of last self-initiated save; used to suppress external refresh that would steal focus */
     private _lastSaveTime = 0;
+    /** Fork: tells other plugins when an entry is being edited, and this view when its form is outdated */
+    private kmEditing!: EntityEditSession<Character>;
     private static readonly SAVE_REFRESH_GRACE_MS = 2000;
     /** Current sub-mode: 'grid' (default), 'map' (relationship map), or 'story-graph' */
     private viewMode: 'grid' | 'map' | 'story-graph' = 'grid';
@@ -147,6 +150,8 @@ export class CharacterView extends ItemView {
         container.addClass('story-line-character-container');
         applyMobileClass(container);
         this.rootContainer = container;
+        this.kmEditing = watchEntityEditing<Character>(this, this.plugin.entityEditing, container, '.character-detail-layout', // fork
+            this.characterManager, path => this.characterManager.getCharacter(path), () => this.flushPendingSave());
 
         await this.sceneManager.initialize();
         // Load project characters, then re-apply external source folders so
@@ -163,6 +168,7 @@ export class CharacterView extends ItemView {
     async onClose(): Promise<void> {
         // Flush any pending auto-save so edits are not lost
         await this.flushPendingSave();
+        this.kmEditing?.close(); // fork
         // Remove any floating lightbox windows from activeDocument.body
         activeDocument.querySelectorAll('.gallery-lightbox-window').forEach(el => el.remove());
         this.clearPortaledDropdowns(); // issue #102 — clean up portaled popups
@@ -174,6 +180,7 @@ export class CharacterView extends ItemView {
         volumeScopeChanged(this, this.plugin); // fork: remember the rendered volume scope (refresh grace bypass)
         this.clearPortaledDropdowns(); // issue #102 — don't leak portaled popups across re-renders
         container.empty();
+        this.kmEditing.show(null); // fork
 
         // Toolbar
         const toolbar = container.createDiv('story-line-toolbar');
@@ -1015,6 +1022,7 @@ export class CharacterView extends ItemView {
 
         // Working copy for editing
         const draft: Character = { ...character, custom: { ...(character.custom || {}) }, universalFields: { ...(character.universalFields || {}) } };
+        this.kmEditing.show(draft); // fork
         // Snapshot for undo — taken once when the detail view opens
         this.undoSnapshot = { ...character, custom: { ...(character.custom || {}) }, universalFields: { ...(character.universalFields || {}) } };
         // Track original name for cascade rename detection
@@ -3260,6 +3268,7 @@ export class CharacterView extends ItemView {
     private scheduleSave(draft: Character): void {
         if (this.autoSaveTimer) window.clearTimeout(this.autoSaveTimer);
         this.pendingSaveDraft = draft;
+        this.kmEditing.edited(draft); // fork
         this.autoSaveTimer = window.setTimeout( () => runAsyncCallback(async () => {
             try {
                 // Record undo snapshot
@@ -3276,6 +3285,7 @@ export class CharacterView extends ItemView {
                     this.undoSnapshot = { ...draft, custom: { ...(draft.custom || {}) } };
                 }
                 this._lastSaveTime = Date.now();
+                const kmSaved = this.kmEditing.saving(draft); // fork
                 const latestRelations = normalizeCharacterRelations(
                     this.characterManager.getCharacter(draft.filePath)?.relations,
                 );
@@ -3288,6 +3298,7 @@ export class CharacterView extends ItemView {
                 draft.relations = preparedRelations.length ? preparedRelations : undefined;
                 await this.characterManager.saveCharacter(draft);
                 this.pendingSaveDraft = null;
+                await kmSaved(); // fork
 
                 // ── Reciprocal relation sync ──
                 if (!this._skipReciprocalSync) {
@@ -3774,9 +3785,8 @@ export class CharacterView extends ItemView {
         ) {
             // Our own save triggered this — silently reload data but don't re-render
             await this.plugin.reloadEntities();
-            return;
-        }
-        await this.plugin.reloadEntities();
+            if (!this.kmEditing.isOutdated()) return; // fork: changed by someone else since our save
+        } else await this.plugin.reloadEntities(); // fork: else
         if (this.rootContainer) {
             this.renderView(this.rootContainer);
         }
